@@ -109,6 +109,7 @@ export default class OggPaginator {
                     firstHeader,
                     index,
                     firstPacketContinued ? OggPageFlags.FirstPacketContinued : OggPageFlags.None);
+                header.lastPacketComplete = wholePacket;
                 pages.push(OggPage.fromPackets(header, pagePackets));
 
                 pagePackets = [];
@@ -124,6 +125,7 @@ export default class OggPaginator {
                 firstHeader.streamSerialNumber,
                 index,
                 firstPacketContinued ? OggPageFlags.FirstPacketContinued : OggPageFlags.None);
+            header.lastPacketComplete = true;
             pages.push(OggPage.fromPackets(header, pagePackets));
             index++;
             count--;
@@ -144,7 +146,6 @@ export default class OggPaginator {
     }
 
     private static getLacingValueLength(packets: ByteVector[], index: number): number {
-        const size = packets[index].length;
-        return Math.floor(size / 0xff) + ((index + 1 < packets.length || size % 0xff > 0) ? 1 : 0);
+        return Math.floor(packets[index].length / 0xff) + 1;
     }
 }
