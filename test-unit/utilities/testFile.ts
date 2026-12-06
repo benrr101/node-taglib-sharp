@@ -46,6 +46,11 @@ export default {
                 position += s;
                 return output;
             });
+        mockFile.setup((f) => f.writeBlock(TypeMoq.It.isAny()))
+            .callback((d: ByteVector) => {
+                dataBv.splice(position, d.length, d);
+                position += d.length;
+            });
         mockFile.setup((f) => f.position)
             .returns(() => {
                 return position;
