@@ -374,4 +374,22 @@ import {Testers} from "../utilities/testers";
         assert.sameMembers(header.packetSizes, [123, 234]);
         assert.notStrictEqual(header.packetSizes, value);
     }
+
+    @test
+    public render_packetSizeMultipleOf255() {
+        // Arrange
+        const complete = OggPageHeader.fromInfo(1234, 1, OggPageFlags.None);
+        complete.packetSizes = [10, 510];
+        complete.lastPacketComplete = true;
+        const continued = OggPageHeader.fromInfo(1234, 1, OggPageFlags.None);
+        continued.packetSizes = [10, 510];
+
+        // Act
+        const completeLacing = complete.render().subarray(27);
+        const continuedLacing = continued.render().subarray(27);
+
+        // Assert
+        assert.deepStrictEqual(Array.from(completeLacing.toByteArray()), [10, 255, 255, 0]);
+        assert.deepStrictEqual(Array.from(continuedLacing.toByteArray()), [10, 255, 255]);
+    }
 }

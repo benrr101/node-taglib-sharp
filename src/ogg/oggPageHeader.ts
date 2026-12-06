@@ -199,6 +199,11 @@ export class OggPageHeader {
      * packet is complete and not continued on the next page.
      */
     public get lastPacketComplete(): boolean { return this._lastPacketComplete; }
+    /**
+     * Sets whether the final packet is complete on the page described by the current instance.
+     * @internal
+     */
+    public set lastPacketComplete(value: boolean) { this._lastPacketComplete = value; }
 
     /**
      * Gets the sizes for the packets in the page described by the current instance.
@@ -241,7 +246,9 @@ export class OggPageHeader {
             const quot = Math.floor(ps / 255);
             const rem = ps % 255;
             accum.push(ByteVector.fromSize(quot, 0xFF));
-            if (i < this._packetSizes.length - 1 || rem !== 0) {
+            // A complete packet always ends with a lacing value below 255, so one whose size is
+            // a multiple of 255 needs a trailing 0. Only a packet continued on the next page has none.
+            if (i < this._packetSizes.length - 1 || rem !== 0 || this._lastPacketComplete) {
                 accum.push(rem);
             }
 
