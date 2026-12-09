@@ -125,7 +125,7 @@ const assert = Chai.assert;
 
             const urlLinkFile2 = File.createFromPath(tempFilePath);
             try {
-                const id3v2Tag2 = <Id3v2Tag> urlLinkFile1.getTag(TagTypes.Id3v2, false);
+                const id3v2Tag2 = <Id3v2Tag> urlLinkFile2.getTag(TagTypes.Id3v2, false);
                 assert.strictEqual(
                     Id3v2UrlLinkFrame.filterFrames(id3v2Tag2.frames, Id3v2FrameIdentifiers.WCOM)[0]?.url,
                     "www.commercial.com"
