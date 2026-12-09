@@ -1,12 +1,13 @@
+import Frame from "./frame";
+import FrameHeader from "./frameHeader";
 import Id3v2Settings from "../id3v2Settings";
 import {ByteVector, StringType} from "../../byteVector";
+import {Id3v2Version} from "../enums";
 import {CorruptFileError} from "../../errors";
 import {IFileAbstraction} from "../../fileAbstraction";
-import {Frame, FrameClassType} from "./frame";
-import {Id3v2FrameHeader} from "./frameHeader";
 import {FrameIdentifiers} from "../frameIdentifiers";
 import {IPicture, Picture, PictureLazy, PictureType} from "../../picture";
-import {Guards} from "../../utils";
+import {ArrayUtils, Guards} from "../../utils";
 
 export default class AttachmentFrame extends Frame implements IPicture {
     // NOTE: It probably doesn't look necessary to implement IPicture, but it makes converting a
@@ -17,15 +18,51 @@ export default class AttachmentFrame extends Frame implements IPicture {
     private _encoding: StringType = Id3v2Settings.defaultEncoding;
     private _filename: string;
     private _mimeType: string;
-    private _rawData: ByteVector;
-    private _rawPicture: IPicture;
-    private _rawVersion: number;
+    private _rawData: ByteVector|undefined;
+    private _rawPicture: IPicture|undefined;
+    private _rawVersion: Id3v2Version|undefined;
     private _type: PictureType;
 
     // #region Constructors
 
-    private constructor(frameHeader: Id3v2FrameHeader) {
+    private constructor(frameHeader: FrameHeader) {
         super(frameHeader);
+    }
+
+    /**
+     * Constructs and initializes a new instance by parsing the fields from the field bytes.
+     * @param header Header of the frame
+     * @param fieldBytes Bytes that contain the fields of the frame
+     * @param version ID3v2 version the frame was originally encoded with
+     */
+    public static fromFieldBytes(header: FrameHeader, fieldBytes: ByteVector, version: Id3v2Version): AttachmentFrame {
+        Guards.truthy(header, "header");
+        Guards.truthy(fieldBytes, "fieldBytes");
+
+        if (fieldBytes.length < 5) {
+            throw new CorruptFileError("A picture frame must contain at least 5 bytes");
+        }
+
+        // APIC ============================================================
+        // Text encoding      $xx
+        // MIME type          <text string> $00
+        // Picture type       $xx
+        // Description        <text string according to encoding> $00 (00)
+        // Picture data       <binary data>
+
+        // GEOB ============================================================
+        // Text encoding          $xx
+        // MIME type              <text string> $00
+        // Filename               <text string according to encoding> $00 (00)
+        // Content description    <text string according to encoding> $00 (00)
+        // Encapsulated object    <binary data>
+
+        // @TODO: If we have the data, why wait? Parse it now
+        const frame = new AttachmentFrame(header);
+        frame._rawData = fieldBytes;
+        frame._rawVersion = version;
+
+        return frame;
     }
 
     /**
@@ -42,10 +79,10 @@ export default class AttachmentFrame extends Frame implements IPicture {
     // @TODO: Make lazy loading optional
     public static fromFile(
         file: IFileAbstraction,
-        header: Id3v2FrameHeader,
+        header: FrameHeader,
         frameStart: number,
         size: number,
-        version: number
+        version: Id3v2Version
     ): AttachmentFrame {
         Guards.truthy(file, "file");
         Guards.truthy(header, "header");
@@ -55,30 +92,6 @@ export default class AttachmentFrame extends Frame implements IPicture {
         const frame = new AttachmentFrame(header);
         frame._rawPicture = PictureLazy.fromFile(file, frameStart, size);
         frame._rawVersion = version;
-        return frame;
-    }
-
-    /**
-     * Constructs and initializes a new attachment frame by reading its raw data in a specified
-     * ID3v2 version.
-     * @param data ByteVector containing the raw representation of the new frame
-     * @param offset Index into `data` where the frame actually begins
-     * @param header Header of the frame found at `offset` in the data
-     * @param version ID3v2 version the frame was originally encoded with
-     */
-    public static fromOffsetRawData(
-        data: ByteVector,
-        offset: number,
-        header: Id3v2FrameHeader,
-        version: number
-    ): AttachmentFrame {
-        Guards.truthy(data, "data");
-        Guards.uint(offset, "offset");
-        Guards.truthy(header, "header");
-        Guards.byte(version, "version");
-
-        const frame = new AttachmentFrame(header);
-        frame.setData(data, offset, false, version);
         return frame;
     }
 
@@ -96,7 +109,7 @@ export default class AttachmentFrame extends Frame implements IPicture {
 
         // NOTE: We assume the frame is an APIC frame of size 1 until we parse it and find out
         //     otherwise.
-        const frame = new AttachmentFrame(new Id3v2FrameHeader(FrameIdentifiers.APIC, undefined, 1));
+        const frame = new AttachmentFrame(new FrameHeader(FrameIdentifiers.APIC, undefined, 1));
         frame._rawPicture = picture;
         return frame;
     }
@@ -104,9 +117,6 @@ export default class AttachmentFrame extends Frame implements IPicture {
     // #endregion
 
     // #region Properties
-
-    /** @inheritDoc */
-    public get frameClassType(): FrameClassType { return FrameClassType.AttachmentFrame; }
 
     /**
      * Gets the image data stored in the current instance.
@@ -211,7 +221,7 @@ export default class AttachmentFrame extends Frame implements IPicture {
             ? FrameIdentifiers.GEOB
             : FrameIdentifiers.APIC;
         if (this.header.frameId !== frameId) {
-            this.header = new Id3v2FrameHeader(frameId);
+            this.header = new FrameHeader(frameId);
         }
 
         this._type = value;
@@ -223,7 +233,7 @@ export default class AttachmentFrame extends Frame implements IPicture {
 
     /** @inheritDoc */
     public clone(): Frame {
-        const frame = new AttachmentFrame(new Id3v2FrameHeader(this.frameId));
+        const frame = new AttachmentFrame(new FrameHeader(this.frameId));
         frame._data = this._data?.toByteVector();
         frame._description = this._description;
         frame._encoding = this._encoding;
@@ -237,26 +247,9 @@ export default class AttachmentFrame extends Frame implements IPicture {
         return frame;
     }
 
-    /**
-     * Get a specified attachment frame from the specified tag, optionally creating it if it does
-     * not exist.
-     * @param frames List of attachment frames to search
-     * @param description Description to match
-     * @param type Picture type to match
-     * @returns Matching frame or `undefined` if a match wasn't found and `create` is `false`
-     */
-    public static find(
-        frames: AttachmentFrame[],
-        description?: string,
-        type: PictureType = PictureType.Other
-    ): AttachmentFrame {
+    public static filterFrames(frames: Frame[]): AttachmentFrame[] {
         Guards.truthy(frames, "frames");
-        return frames.find((f) => {
-                if (description && f.description !== description) { return false; }
-                // noinspection RedundantIfStatementJS
-                if (type !== PictureType.Other && f.type !== type) { return false; }
-                return true;
-            });
+        return ArrayUtils.ofType(frames, AttachmentFrame);
     }
 
     /**
@@ -279,17 +272,7 @@ export default class AttachmentFrame extends Frame implements IPicture {
     // #endregion
 
     /** @inheritDoc */
-    protected parseFields(data: ByteVector, version: number): void {
-        if (data.length < 5) {
-            throw new CorruptFileError("A picture frame must contain at least 5 bytes");
-        }
-
-        this._rawData = data;
-        this._rawVersion = version;
-    }
-
-    /** @inheritDoc */
-    protected renderFields(version: number): ByteVector {
+    protected renderFields(version: Id3v2Version): ByteVector {
         this.parseFromRaw();
 
         const encoding = AttachmentFrame.correctEncoding(this.textEncoding, version);
@@ -298,7 +281,7 @@ export default class AttachmentFrame extends Frame implements IPicture {
         if (this.frameId === FrameIdentifiers.APIC) {
             // Render an ID3v2 attached picture
             let extensionData;
-            if (version === 2) {
+            if (version === Id3v2Version.V22) {
                 let ext = Picture.getExtensionFromMimeType(this.mimeType);
                 ext = ext && ext.length >= 3 ? ext.substring(ext.length - 3).toUpperCase() : "XXX";
                 extensionData = ByteVector.fromString(ext, StringType.Latin1);
@@ -338,23 +321,15 @@ export default class AttachmentFrame extends Frame implements IPicture {
 
     private parseFromRaw(): void {
         if (this._rawData) {
-            this.parseFromRawData(false);
+            this.parseFromRawData();
         } else if (this._rawPicture) {
-            if (this._rawVersion !== undefined) {
-                this._rawData = this._rawPicture.data.toByteVector();
-                this._rawPicture = undefined;
-                this.parseFromRawData(true);
-            } else {
-                this.parseFromRawPicture();
-            }
+            this.parseFromRawPicture();
         }
     }
 
-    private parseFromRawData(shouldRunFieldData: boolean): void {
+    private parseFromRawData(): void {
         // Indicate raw data has been processed
-        const data = shouldRunFieldData
-            ? super.fieldData(this._rawData, 0, this._rawVersion, false)
-            : this._rawData;
+        const data = this._rawData;
         this._rawData = undefined;
 
         // Determine encoding
@@ -365,7 +340,7 @@ export default class AttachmentFrame extends Frame implements IPicture {
         // @TODO: Maybe make two different classes?
         if (this.frameId === FrameIdentifiers.APIC) {
             // Retrieve an ID3v2 attached picture
-            if (this._rawVersion > 2) {
+            if (this._rawVersion !== Id3v2Version.V22) {
                 // Text encoding      $xx
                 // MIME type          <text string> $00
                 // Picture type       $xx
@@ -457,7 +432,7 @@ export default class AttachmentFrame extends Frame implements IPicture {
 
         // Switch the frame ID if we discovered the attachment isn't an image
         if (this._type === PictureType.NotAPicture) {
-            this.header.frameId = FrameIdentifiers.GEOB;
+            this.header = this.header.clone(FrameIdentifiers.GEOB);
         }
     }
 }

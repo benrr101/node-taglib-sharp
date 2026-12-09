@@ -30,6 +30,11 @@ export class Guards {
         }
     }
 
+    public static byteOptional(value: number|undefined, name: string): void {
+        if (value === undefined) { return; }
+        Guards.byte(value, name);
+    }
+
     public static greaterThanInclusive(value: number, lowerBound: number, name: string): void {
         if (value < lowerBound) {
             throw new Error(`Argument out of range: ${name} must greater than ${lowerBound}`);
@@ -60,17 +65,16 @@ export class Guards {
         }
     }
 
+    public static notNan(value: number, name: string): void {
+        if (Number.isNaN(value)) {
+            throw new Error(`Argument out of range: ${name} must not be NaN`);
+        }
+    }
+
     public static notNullOrUndefined(value: unknown, name: string): void {
         if (value === undefined || value === null) {
             throw new Error(`Argument null: ${name} was not provided`);
         }
-    }
-
-    public static optionalByte(value: number | undefined, name: string): void {
-        if (value === undefined) {
-            return;
-        }
-        Guards.byte(value, name);
     }
 
     /**
@@ -95,6 +99,17 @@ export class Guards {
         if (!Number.isSafeInteger(value) || value < 0) {
             throw new Error(`Argument out of range ${name} must be a safe, positive JS integer`);
         }
+    }
+
+    /**
+     * Throws if the provided value is not a safe, positive integer or undefined. Use this method
+     * instead of {@link Guards.uint()} if validating an argument for use in file manipulation.
+     * @param value Value to validate
+     * @param name Name of the parameter in calling function
+     */
+    public static safeUintOptional(value: number|undefined, name: string): void {
+        if (value === undefined) { return; }
+        Guards.safeUint(value, name);
     }
 
     public static short(value: number, name: string): void {
@@ -129,6 +144,11 @@ export class Guards {
             throw new Error(`Argument out of range: ${name} must be a positive, 64-bit integer`);
         }
     }
+
+    public static ulongOptional(value: bigint|undefined, name: string): void {
+        if (value === undefined) { return; }
+        Guards.ulong(value, name);
+    }
 }
 
 export class StringComparison {
@@ -156,7 +176,18 @@ export class FileUtils {
     }
 }
 
+// eslint-disable-next-line @typescript-eslint/ban-types
+export type TypeReference<T> = Function & { prototype: T };
+
 export class ArrayUtils {
+    public static isFalsyOrEmpty(array: unknown[]): boolean {
+        return !array || array.length === 0;
+    }
+
+    public static ofType<T>(array: unknown[], type: TypeReference<T>): T[] {
+        return array.filter((e): e is T => e instanceof type);
+    }
+
     public static remove<T>(array: T[], callbackFn: (e: T, i: number) => boolean): void {
         let i = array.length;
         while (i--) {
@@ -164,10 +195,6 @@ export class ArrayUtils {
                 array.splice(i, 1);
             }
         }
-    }
-
-    public static isFalsyOrEmpty(array: unknown[]): boolean {
-        return !array || array.length === 0;
     }
 
     public static safePush<T extends object>(array: T[], element: T): void {

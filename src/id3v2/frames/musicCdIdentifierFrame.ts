@@ -1,47 +1,53 @@
+import Frame from "./frame";
+import FrameHeader from "./frameHeader";
 import {ByteVector} from "../../byteVector";
-import {Frame, FrameClassType} from "./frame";
-import {Id3v2FrameHeader} from "./frameHeader";
 import {FrameIdentifiers} from "../frameIdentifiers";
-import {Guards} from "../../utils";
+import {ArrayUtils, Guards} from "../../utils";
+import {Id3v2Version} from "../enums";
 
 /**
  * Class extends {@link Frame}, implementing support for ID3v2 Music CD Identifier (MCDI) frames.
  * Music CD identifier frames should contain the table of contents data as stored on the physical
  * CD. It is primarily used for track information lookup through web sources like CDDB.
  */
+// @TODO: This is basically identical to unknown frame. Surely we could abstract some of this.
 export default class MusicCdIdentifierFrame extends Frame {
     private _data: ByteVector;
 
-    private constructor(header: Id3v2FrameHeader) {
+    private constructor(header: FrameHeader) {
         super(header);
     }
 
     /**
-     * Constructs and initializes a new instance of MusicCdIdentifier frame by reading its raw data
-     * in a specified ID3v2 version starting at a specified offset.
-     * @param data Raw representation of the new frame.
-     * @param offset Offset into `data` where the frame actually begins. Must be a
-     *     positive, safe integer
-     * @param header Header of the frame found at `offset` in the data
-     * @param version ID3v2 version the frame was originally encoded with
+     * Constructs and initialized a new instance by storing the bytes of the frame.
+     * @param header Header of the frame
+     * @param fieldBytes Bytes that contain the body of the frame
+     * @param _version ID3v2 version the frame was originally encoded with
      */
-    public static fromOffsetRawData(
-        data: ByteVector,
-        offset: number,
-        header: Id3v2FrameHeader, version: number
+    public static fromFieldBytes(
+        header: FrameHeader,
+        fieldBytes: ByteVector,
+        _version: Id3v2Version
     ): MusicCdIdentifierFrame {
-        Guards.truthy(data, "data");
-        Guards.uint(offset, "offset");
         Guards.truthy(header, "header");
-        Guards.byte(version, "version");
+        Guards.truthy(fieldBytes, "fieldBytes");
 
         const frame = new MusicCdIdentifierFrame(header);
-        frame.setData(data, offset, false, version);
+        frame._data = fieldBytes.toByteVector();
         return frame;
     }
 
-    /** @inheritDoc */
-    public get frameClassType(): FrameClassType { return FrameClassType.MusicCdIdentifierFrame; }
+    /**
+     * Constructs and initializes a new instance with the specified bytes.
+     * @param data Optional, contents of the frame. If omitted, defaults to an empty
+     *     {@link ByteVector}.
+     */
+    public static fromFields(data?: ByteVector): MusicCdIdentifierFrame {
+        const frame = new MusicCdIdentifierFrame(new FrameHeader(FrameIdentifiers.MCDI));
+        frame._data = data ?? ByteVector.empty();
+
+        return frame;
+    }
 
     /**
      * Gets the identifier data stored in the current instance
@@ -53,20 +59,18 @@ export default class MusicCdIdentifierFrame extends Frame {
      */
     public set data(value: ByteVector) { this._data = value; }
 
-    /** @inheritDoc */
-    public clone(): Frame {
-        const frame = new MusicCdIdentifierFrame(new Id3v2FrameHeader(FrameIdentifiers.MCDI));
-        frame.data = this._data?.toByteVector();
-        return frame;
+    public static filterFrames(frames: Frame[]): MusicCdIdentifierFrame[] {
+        Guards.truthy(frames, "frames");
+        return ArrayUtils.ofType(frames, MusicCdIdentifierFrame);
     }
 
     /** @inheritDoc */
-    protected parseFields(data: ByteVector): void {
-        this._data = data;
+    public clone(): MusicCdIdentifierFrame {
+        return MusicCdIdentifierFrame.fromFields(this._data.toByteVector());
     }
 
     /** @inheritDoc */
     protected renderFields(): ByteVector {
-        return this._data || ByteVector.empty();
+        return this._data;
     }
 }

@@ -1,18 +1,30 @@
 import {params, suite, test} from "@testdeck/mocha";
 import {assert} from "chai";
 
+import Frame from "../../src/id3v2/frames/frame";
 import FrameConstructorTests from "./frameConstructorTests";
+import FrameHeader from "../../src/id3v2/frames/frameHeader";
 import Id3v2Settings from "../../src/id3v2/id3v2Settings";
+import UnknownFrame from "../../src/id3v2/frames/unknownFrame";
+import UserUrlLinkFrame from "../../src/id3v2/frames/userUrlLinkFrame";
 import {ByteVector, StringType} from "../../src/byteVector";
-import {Frame, FrameClassType} from "../../src/id3v2/frames/frame";
-import {Id3v2FrameFlags, Id3v2FrameHeader} from "../../src/id3v2/frames/frameHeader";
+import {FrameFlags, Id3v2Version} from "../../src/id3v2/enums";
 import {FrameIdentifiers} from "../../src/id3v2/frameIdentifiers";
 import {Testers} from "../utilities/testers";
-import {UserUrlLinkFrame} from "../../src/id3v2/frames/urlLinkFrame";
+
+const assertFrame = (frame: UserUrlLinkFrame, description: string, text: string, encoding: StringType) => {
+    assert.ok(frame);
+    assert.instanceOf<UserUrlLinkFrame>(frame, UserUrlLinkFrame);
+    assert.strictEqual(frame.frameId, FrameIdentifiers.WXXX);
+
+    assert.strictEqual(frame.description, description);
+    assert.strictEqual(frame.url, text);
+    assert.equal(frame.textEncoding, encoding);
+}
 
 @suite class Id3v2_UserUrlLinkFrame_ConstructorTests extends FrameConstructorTests {
-    public get fromOffsetRawData(): (d: ByteVector, o: number, h: Id3v2FrameHeader, v: number) => Frame {
-        return UserUrlLinkFrame.fromOffsetRawData;
+    public get fromFieldBytes(): (h: FrameHeader, d: ByteVector, v: Id3v2Version) => Frame {
+        return UserUrlLinkFrame.fromFieldBytes;
     }
 
     @test
@@ -24,98 +36,65 @@ import {UserUrlLinkFrame} from "../../src/id3v2/frames/urlLinkFrame";
         assert.isOk(frame);
         assert.strictEqual(frame.frameId, FrameIdentifiers.WXXX);
         assert.strictEqual(frame.description, "foo");
-        assert.strictEqual(frame.text, "bar");
+        assert.strictEqual(frame.url, "bar");
         assert.strictEqual(frame.textEncoding, Id3v2Settings.defaultEncoding);
     }
 
-    @test
-    public fromOffsetRawData_tooSmall() {
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public fromFieldBytes_tooSmall(version: Id3v2Version) {
         // Arrange
-        const bodyBytes = ByteVector.fromSize(1);
-        const header = new Id3v2FrameHeader(FrameIdentifiers.WXXX, Id3v2FrameFlags.None, bodyBytes.length);
-        const data = ByteVector.concatenate(header.render(4), bodyBytes);
+        const fieldBytes = ByteVector.fromSize(1);
+        const header = new FrameHeader(FrameIdentifiers.WXXX, FrameFlags.None, fieldBytes.length);
 
         // Act / Assert
-        assert.throws(() => UserUrlLinkFrame.fromOffsetRawData(data, 0, header, 4));
+        assert.throws(() => UserUrlLinkFrame.fromFieldBytes(header, fieldBytes, version));
     }
 
-    @params(StringType.Latin1, "latin1")
-    @params(StringType.UTF16BE, "utf16be")
-    public fromOffsetRawData_wellFormed(encoding: StringType = StringType.UTF16BE) {
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public fromFieldBytes_illFormedTagLib(version: Id3v2Version) {
         // Arrange
-        const bodyBytes = ByteVector.concatenate(
-            encoding,
-            ByteVector.fromString("foo", encoding),
-            ByteVector.getTextDelimiter(encoding),
-            ByteVector.fromString("bar", StringType.Latin1)
+        const fieldBytes = ByteVector.concatenate(
+            StringType.Latin1,
+            ByteVector.fromString("foo/bar", StringType.Latin1)
         );
-        const header = new Id3v2FrameHeader(FrameIdentifiers.WXXX, Id3v2FrameFlags.None, bodyBytes.length);
-        const data = ByteVector.concatenate(header.render(4), bodyBytes);
+        const header = new FrameHeader(FrameIdentifiers.WXXX, FrameFlags.None, fieldBytes.length);
 
         // Act
-        const output = UserUrlLinkFrame.fromOffsetRawData(data, 0, header, 4);
+        const output = UserUrlLinkFrame.fromFieldBytes(header, fieldBytes, version);
 
         // Assert
-        assert.ok(output);
-        assert.equal(output.frameClassType, FrameClassType.UserUrlLinkFrame);
-        assert.strictEqual(output.frameId, FrameIdentifiers.WXXX);
-
-        assert.strictEqual(output.description, "foo");
-        assert.strictEqual(output.text, "bar");
-        assert.equal(output.textEncoding, encoding);
+        assertFrame(output, "foo", "bar", StringType.Latin1);
     }
 
-    @test
-    public fromOffsetRawData_illFormedTagLib() {
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public fromFieldBytes_illFormedOneField(version: Id3v2Version) {
         // Arrange
-        const bodyBytes = ByteVector.concatenate(
-            StringType.UTF16BE,
-            ByteVector.fromString("foo/bar", StringType.UTF16BE)
-        );
-        const header = new Id3v2FrameHeader(FrameIdentifiers.WXXX, Id3v2FrameFlags.None, bodyBytes.length);
-        const data = ByteVector.concatenate(header.render(4), bodyBytes);
-
-        // Act
-        const output = UserUrlLinkFrame.fromOffsetRawData(data, 0, header, 4);
-
-        // Assert
-        assert.ok(output);
-        assert.equal(output.frameClassType, FrameClassType.UserUrlLinkFrame);
-        assert.strictEqual(output.frameId, FrameIdentifiers.WXXX);
-
-        assert.strictEqual(output.description, "foo");
-        assert.strictEqual(output.text, "bar");
-        assert.strictEqual(output.textEncoding, StringType.UTF16BE);
-    }
-
-    @test
-    public fromOffsetRawData_illFormedOneField() {
-        // Arrange
-        const bodyBytes = ByteVector.concatenate(
+        const fieldBytes = ByteVector.concatenate(
             StringType.UTF16BE,
             ByteVector.fromString("foo", StringType.UTF16BE)
         );
-        const header = new Id3v2FrameHeader(FrameIdentifiers.WXXX, Id3v2FrameFlags.None, bodyBytes.length);
-        const data = ByteVector.concatenate(header.render(4), bodyBytes);
+        const header = new FrameHeader(FrameIdentifiers.WXXX, FrameFlags.None, fieldBytes.length);
 
         // Act
-        const output = UserUrlLinkFrame.fromOffsetRawData(data, 0, header, 4);
+        const output = UserUrlLinkFrame.fromFieldBytes(header, fieldBytes, version);
 
         // Assert
-        assert.ok(output);
-        assert.equal(output.frameClassType, FrameClassType.UserUrlLinkFrame);
-        assert.strictEqual(output.frameId, FrameIdentifiers.WXXX);
-
-        assert.strictEqual(output.description, undefined);
-        assert.strictEqual(output.text, "foo");
-        assert.strictEqual(output.textEncoding, StringType.UTF16BE);
+        assertFrame(output, "", "foo", StringType.UTF16BE);
     }
 
-    @test
-    public fromOffsetRawData_illFormedThreeFields() {
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public fromFieldBytes_illFormedThreeFields(version: Id3v2Version) {
         // Arrange
-        const bodyBytes = ByteVector.concatenate(
-            StringType.UTF16BE,
+        const fieldBytes = ByteVector.concatenate(
+            StringType.UTF16BE,                               // Encoding
             ByteVector.fromString("foo", StringType.UTF16BE), // Description
             ByteVector.getTextDelimiter(StringType.UTF16BE),  // Description delimiter
             ByteVector.fromString("bar", StringType.Latin1),  // Text
@@ -123,20 +102,52 @@ import {UserUrlLinkFrame} from "../../src/id3v2/frames/urlLinkFrame";
             ByteVector.fromString("baz", StringType.Latin1),  // Bogus
             ByteVector.getTextDelimiter(StringType.Latin1),   // Bogus
         );
-        const header = new Id3v2FrameHeader(FrameIdentifiers.WXXX, Id3v2FrameFlags.None, bodyBytes.length);
-        const data = ByteVector.concatenate(header.render(4), bodyBytes);
+        const header = new FrameHeader(FrameIdentifiers.WXXX, FrameFlags.None, fieldBytes.length);
 
         // Act
-        const output = UserUrlLinkFrame.fromOffsetRawData(data, 0, header, 4);
+        const output = UserUrlLinkFrame.fromFieldBytes(header, fieldBytes, version);
 
         // Assert
-        assert.ok(output);
-        assert.equal(output.frameClassType, FrameClassType.UserUrlLinkFrame);
-        assert.strictEqual(output.frameId, FrameIdentifiers.WXXX);
+        assertFrame(output, "foo", "bar", StringType.UTF16BE);
+    }
 
-        assert.strictEqual(output.description, "foo");
-        assert.strictEqual(output.text, "bar");
-        assert.strictEqual(output.textEncoding, StringType.UTF16BE);
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public fromFieldBytes_wellFormed(version: Id3v2Version) {
+        // Arrange
+        const fieldBytes = ByteVector.concatenate(
+            StringType.Latin1,
+            ByteVector.fromString("foo", StringType.Latin1),
+            ByteVector.getTextDelimiter(StringType.Latin1),
+            ByteVector.fromString("bar", StringType.Latin1)
+        );
+        const header = new FrameHeader(FrameIdentifiers.WXXX, FrameFlags.None, fieldBytes.length);
+
+        // Act
+        const output = UserUrlLinkFrame.fromFieldBytes(header, fieldBytes, version);
+
+        // Assert
+        assertFrame(output, "foo", "bar", StringType.Latin1);
+    }
+
+    @params(StringType.Latin1, "single_byte")
+    @params(StringType.UTF16BE, "multi_byte")
+    public fromFieldBytes_encodingTest(encoding: StringType) {
+        // Arrange
+        const fieldBytes = ByteVector.concatenate(
+            encoding,
+            ByteVector.fromString("foo", encoding),
+            ByteVector.getTextDelimiter(encoding),
+            ByteVector.fromString("bar", StringType.Latin1)
+        );
+        const header = new FrameHeader(FrameIdentifiers.WXXX, FrameFlags.None, fieldBytes.length);
+
+        // Act
+        const output = UserUrlLinkFrame.fromFieldBytes(header, fieldBytes, Id3v2Version.V24);
+
+        // Assert
+        assertFrame(output, "foo", "bar", encoding);
     }
 }
 
@@ -154,7 +165,7 @@ import {UserUrlLinkFrame} from "../../src/id3v2/frames/urlLinkFrame";
 
         // Assert
         assert.strictEqual(frame.description, value);
-        assert.strictEqual(frame.text, "bar");
+        assert.strictEqual(frame.url, "bar");
     }
 
     @params(undefined, "undefined")
@@ -166,11 +177,11 @@ import {UserUrlLinkFrame} from "../../src/id3v2/frames/urlLinkFrame";
         const frame = UserUrlLinkFrame.fromFields("foo", "bar");
 
         // Act
-        frame.text = value;
+        frame.url= value;
 
         // Assert
         assert.strictEqual(frame.description, "foo");
-        assert.strictEqual(frame.text, value);
+        assert.strictEqual(frame.url, value);
     }
 
     @test
@@ -188,62 +199,6 @@ import {UserUrlLinkFrame} from "../../src/id3v2/frames/urlLinkFrame";
 
 @suite class Id3v2_UserUrlLink_MethodTests {
     @test
-    public findUserUrlLinkFrame_falsyFrames_throws(): void {
-        // Act/Assert
-        Testers.testTruthy((v: UserUrlLinkFrame[]) => { UserUrlLinkFrame.findUserUrlLinkFrame(v, "foo"); });
-    }
-
-    @test
-    public findUserUrlLinkFrame_falsyIdentity_throws(): void {
-        // Arrange
-        const frames = [UserUrlLinkFrame.fromFields("foo", "bar")];
-
-        // Act/Assert
-        Testers.testTruthy((v: string) => { UserUrlLinkFrame.findUserUrlLinkFrame(frames, v); });
-    }
-
-    @test
-    public findUserUrlLinkFrame_emptyFrames_returnsUndefined() {
-        // Arrange
-        const frames: UserUrlLinkFrame[] = [];
-
-        // Act
-        const result = UserUrlLinkFrame.findUserUrlLinkFrame(frames, "foo");
-
-        // Assert
-        assert.isUndefined(result);
-    }
-
-    @test
-    public findUserUrlLinkFrame_noMatch_returnsUndefined() {
-        // Arrange
-        const frames = [
-            UserUrlLinkFrame.fromFields("foo", "fux"),
-            UserUrlLinkFrame.fromFields("bar", "bux")
-        ];
-
-        // Act
-        const result = UserUrlLinkFrame.findUserUrlLinkFrame(frames, "baz");
-
-        // Assert
-        assert.isUndefined(result);
-    }
-
-    @test
-    public findUserUrlLinkFrame_match_returnsFirstMatch() {
-        // Arrange
-        const frame1 = UserUrlLinkFrame.fromFields("foo", "bar");
-        const frame2 = UserUrlLinkFrame.fromFields("foo", "bux");
-        const frames = [frame1, frame2];
-
-        // Act
-        const result = UserUrlLinkFrame.findUserUrlLinkFrame(frames, "foo");
-
-        // Assert
-        assert.equal(result, frame1);
-    }
-
-    @test
     public clone_returnsClone() {
         // Arrange
         const frame = UserUrlLinkFrame.fromFields("foo", "fux");
@@ -253,11 +208,88 @@ import {UserUrlLinkFrame} from "../../src/id3v2/frames/urlLinkFrame";
         const result = frame.clone();
 
         // Assert
-        assert.isOk(result);
-        assert.strictEqual(result.frameId, frame.frameId);
-        assert.strictEqual(result.description, frame.description);
-        assert.strictEqual(result.text, frame.text);
-        assert.strictEqual(result.textEncoding, frame.textEncoding);
+        assertFrame(result, frame.description, frame.url, frame.textEncoding);
+    }
+
+    @test
+    public filterFrames_falsyFrames() {
+        // Act/Assert
+        Testers.testTruthy((v: UserUrlLinkFrame[]) => { UserUrlLinkFrame.filterFrames(v); });
+    }
+
+    @test
+    public filterFrames_noFrames() {
+        // Arrange
+        const frames: Frame[] = [];
+
+        // Act
+        const output = UserUrlLinkFrame.filterFrames(frames);
+
+        // Assert
+        assert.isArray(output);
+        assert.isEmpty(output);
+    }
+
+    @test
+    public filterFrames_noMatch() {
+        // Arrange
+        const frame1 = UnknownFrame.fromFields(FrameIdentifiers.RVRB);
+        const frame2 = UnknownFrame.fromFields(FrameIdentifiers.RVRB);
+        const frames = [frame1, frame2];
+
+        // Act
+        const result = UserUrlLinkFrame.filterFrames(frames);
+
+        // Assert
+        assert.isArray(result);
+        assert.isEmpty(result);
+    }
+
+    @test
+    public filterFrames_singleMatch() {
+        // Arrange
+        const frame1 = UnknownFrame.fromFields(FrameIdentifiers.RVRB);
+        const frame2 = UserUrlLinkFrame.fromFields("foo", "bar");
+        const frames = [frame1, frame2];
+
+        // Act
+        const result = UserUrlLinkFrame.filterFrames(frames);
+
+        // Assert
+        assert.isArray(result);
+        assert.deepEqual(result, [frame2]);
+    }
+
+    @test
+    public filterFrames_multipleMatches() {
+        // Arrange
+        const frame1 = UnknownFrame.fromFields(FrameIdentifiers.RVRB);
+        const frame2 = UserUrlLinkFrame.fromFields("foo", "bar");
+        const frame3 = UserUrlLinkFrame.fromFields("foo", "bar");
+
+        const frames = [frame1, frame2, frame3];
+
+        // Act
+        const result = UserUrlLinkFrame.filterFrames(frames);
+
+        // Assert
+        assert.isArray(result);
+        assert.deepEqual(result, [frame2, frame3]);
+    }
+
+    @test
+    public filterFrames_allMatches() {
+        // Arrange
+        const frame1 = UserUrlLinkFrame.fromFields("foo", "bar");
+        const frame2 = UserUrlLinkFrame.fromFields("foo", "bar");
+        const frames = [frame1, frame2];
+
+        // Act
+        const result = UserUrlLinkFrame.filterFrames(frames);
+
+        // Assert
+        assert.isArray(result);
+        assert.deepEqual(result, [frame1, frame2]);
     }
 
     @test
@@ -267,7 +299,7 @@ import {UserUrlLinkFrame} from "../../src/id3v2/frames/urlLinkFrame";
         frame.textEncoding = StringType.Latin1;
 
         // Act
-        const result = frame.render(4);
+        const result = frame.render(Id3v2Version.V24);
 
         // Assert
         assert.isOk(result);
@@ -281,15 +313,15 @@ import {UserUrlLinkFrame} from "../../src/id3v2/frames/urlLinkFrame";
         frame.textEncoding = StringType.Latin1;
 
         // Act
-        const result = frame.render(4);
+        const result = frame.render(Id3v2Version.V24);
 
         // Assert
         assert.isOk(result);
 
         const expectedBytes = ByteVector.concatenate(
-            FrameIdentifiers.WXXX.render(4),
+            FrameIdentifiers.WXXX.render(Id3v2Version.V24),
             ByteVector.fromUint(5),
-            ByteVector.fromUshort(Id3v2FrameFlags.None),
+            ByteVector.fromUshort(FrameFlags.None),
             ByteVector.fromByte(StringType.Latin1),
             ByteVector.getTextDelimiter(StringType.Latin1),
             ByteVector.fromString("foo", StringType.Latin1)
@@ -304,15 +336,15 @@ import {UserUrlLinkFrame} from "../../src/id3v2/frames/urlLinkFrame";
         frame.textEncoding = StringType.Latin1;
 
         // Act
-        const result = frame.render(4);
+        const result = frame.render(Id3v2Version.V24);
 
         // Assert
         assert.isOk(result);
 
         const expectedBytes = ByteVector.concatenate(
-            FrameIdentifiers.WXXX.render(4),
+            FrameIdentifiers.WXXX.render(Id3v2Version.V24),
             ByteVector.fromUint(5),
-            ByteVector.fromUshort(Id3v2FrameFlags.None),
+            ByteVector.fromUshort(FrameFlags.None),
             ByteVector.fromByte(StringType.Latin1),
             ByteVector.fromString("foo", StringType.Latin1),
             ByteVector.getTextDelimiter(StringType.Latin1)
@@ -327,15 +359,15 @@ import {UserUrlLinkFrame} from "../../src/id3v2/frames/urlLinkFrame";
         frame.textEncoding = StringType.Latin1;
 
         // Act
-        const result = frame.render(4);
+        const result = frame.render(Id3v2Version.V24);
 
         // Assert
         assert.isOk(result);
 
         const expectedBytes = ByteVector.concatenate(
-            FrameIdentifiers.WXXX.render(4),
+            FrameIdentifiers.WXXX.render(Id3v2Version.V24),
             ByteVector.fromUint(8),
-            ByteVector.fromUshort(Id3v2FrameFlags.None),
+            ByteVector.fromUshort(FrameFlags.None),
             ByteVector.fromByte(StringType.Latin1),
             ByteVector.fromString("foo", StringType.Latin1),
             ByteVector.getTextDelimiter(StringType.Latin1),
@@ -351,15 +383,15 @@ import {UserUrlLinkFrame} from "../../src/id3v2/frames/urlLinkFrame";
         frame.textEncoding = StringType.UTF16LE
 
         // Act
-        const result = frame.render(4);
+        const result = frame.render(Id3v2Version.V24);
 
         // Assert
         assert.isOk(result);
 
         const expectedBytes = ByteVector.concatenate(
-            FrameIdentifiers.WXXX.render(4),
+            FrameIdentifiers.WXXX.render(Id3v2Version.V24),
             ByteVector.fromUint(12),
-            ByteVector.fromUshort(Id3v2FrameFlags.None),
+            ByteVector.fromUshort(FrameFlags.None),
             ByteVector.fromByte(StringType.UTF16LE),
             ByteVector.fromString("foo", StringType.UTF16LE),
             ByteVector.getTextDelimiter(StringType.UTF16LE),

@@ -1,16 +1,18 @@
 import * as TypeMoq from "typemoq";
-import {suite, test} from "@testdeck/mocha";
+import {params, suite, test} from "@testdeck/mocha";
 import {assert} from "chai";
 
 import AttachmentFrame from "../../src/id3v2/frames/attachmentFrame";
+import Frame from "../../src/id3v2/frames/frame";
 import FrameConstructorTests from "./frameConstructorTests";
+import FrameHeader from "../../src/id3v2/frames/frameHeader";
 import Id3v2Settings from "../../src/id3v2/id3v2Settings";
 import PropertyTests from "../utilities/propertyTests";
+import UnknownFrame from "../../src/id3v2/frames/unknownFrame";
 import {ByteVector, StringType} from "../../src/byteVector";
-import {Frame, FrameClassType} from "../../src/id3v2/frames/frame";
-import {Id3v2FrameHeader} from "../../src/id3v2/frames/frameHeader";
+import {FrameFlags, Id3v2Version} from "../../src/id3v2/enums";
 import {FrameIdentifier, FrameIdentifiers} from "../../src/id3v2/frameIdentifiers";
-import {IPicture, PictureType} from "../../src/picture";
+import {IPicture, Picture, PictureType} from "../../src/picture";
 import {Testers} from "../utilities/testers";
 
 const getTestFrame = () => getCustomTestFrame(
@@ -38,9 +40,33 @@ const getCustomTestFrame = (
     return AttachmentFrame.fromPicture(mockPicture.object);
 }
 
+const verifyFrame = (
+    frame: AttachmentFrame,
+    frameIdentifier: FrameIdentifier,
+    data: ByteVector,
+    description: string,
+    filename: string,
+    mimeType: string,
+    encoding: StringType,
+    pictureType: PictureType
+): void => {
+    assert.isOk(frame);
+    assert.instanceOf<AttachmentFrame>(frame, AttachmentFrame);
+
+    Testers.bvEqual(frame.data, data);
+    assert.strictEqual(frame.description, description);
+    assert.strictEqual(frame.filename, filename);
+    assert.strictEqual(frame.mimeType, mimeType);
+    assert.strictEqual(frame.textEncoding, encoding);
+    assert.strictEqual(frame.type, pictureType);
+
+    // NOTE: This happens last because the frame identifier can be changed after parsing.
+    assert.strictEqual(frame.frameId, frameIdentifier);
+}
+
 @suite class Id3v2_AttachmentFrame_ConstructorTests extends FrameConstructorTests {
-    get fromOffsetRawData(): (d: ByteVector, o: number, h: Id3v2FrameHeader, v: number) => Frame {
-        return AttachmentFrame.fromOffsetRawData;
+    get fromFieldBytes(): (h: FrameHeader, d: ByteVector, v: Id3v2Version) => Frame {
+        return AttachmentFrame.fromFieldBytes;
     }
 
     @test
@@ -64,7 +90,7 @@ const getCustomTestFrame = (
         const frame = AttachmentFrame.fromPicture(mockPicture.object);
 
         // Assert
-        Id3v2_AttachmentFrame_ConstructorTests.verifyFrame(
+        verifyFrame(
             frame,
             FrameIdentifiers.APIC,
             data,
@@ -91,7 +117,7 @@ const getCustomTestFrame = (
         const frame = AttachmentFrame.fromPicture(mockPicture.object);
 
         // Assert
-        Id3v2_AttachmentFrame_ConstructorTests.verifyFrame(
+        verifyFrame(
             frame,
             FrameIdentifiers.GEOB,
             data,
@@ -108,29 +134,27 @@ const getCustomTestFrame = (
     //    the first byte of the picture is 0, which we want to make sure isn't mistaken for the end
     //    of the mimetype.
 
-    @test
-    public fromOffsetRawData_apicV4_latin1Encoding() {
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public fromFieldBytes_apicV34_latin1Encoding(version: Id3v2Version) {
         // Arrange
         const testData = ByteVector.fromString("fuxbuxqux", StringType.Latin1);
-        const header = new Id3v2FrameHeader(FrameIdentifiers.APIC);
-        header.frameSize = 41;
-        const data = ByteVector.concatenate(
-            0x00, 0x00,
-            header.render(4),
-            StringType.Latin1,
-            ByteVector.fromString("image/gif", StringType.Latin1),
-            ByteVector.getTextDelimiter(StringType.Latin1),
-            PictureType.Artist,
-            ByteVector.fromString("foobarbaz", StringType.Latin1),
-            ByteVector.getTextDelimiter(StringType.Latin1),
-            testData
+        const fieldBytes = ByteVector.concatenate(
+            StringType.Latin1,                                      // Text encoding
+            ByteVector.fromString("image/gif", StringType.Latin1),  // Mimetype
+            ByteVector.getTextDelimiter(StringType.Latin1),         // Mimetype delimiter
+            PictureType.Artist,                                     // Type
+            ByteVector.fromString("foobarbaz", StringType.Latin1),  // Description
+            ByteVector.getTextDelimiter(StringType.Latin1),         // Description delimiter
+            testData                                                // Picture bytes
         );
+        const header = new FrameHeader(FrameIdentifiers.APIC, FrameFlags.None, fieldBytes.length);
 
         // Act
-        const frame = AttachmentFrame.fromOffsetRawData(data, 2, header, 4);
+        const frame = AttachmentFrame.fromFieldBytes(header, fieldBytes, version);
 
         // Assert
-        Id3v2_AttachmentFrame_ConstructorTests.verifyFrame(
+        verifyFrame(
             frame,
             FrameIdentifiers.APIC,
             testData,
@@ -142,29 +166,27 @@ const getCustomTestFrame = (
         );
     }
 
-    @test
-    public fromOffsetRawData_apicV4_nonLatinEncoding() {
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public fromFieldBytes_apicV34_nonLatinEncoding(version: Id3v2Version) {
         // Arrange
         const testData = ByteVector.fromString("fuxbuxqux", StringType.Latin1);
-        const header = new Id3v2FrameHeader(FrameIdentifiers.APIC);
-        header.frameSize = 41;
-        const data = ByteVector.concatenate(
-            0x00, 0x00,
-            header.render(4),
-            StringType.UTF16BE,
-            ByteVector.fromString("image/gif", StringType.Latin1),
-            ByteVector.getTextDelimiter(StringType.Latin1),
-            PictureType.Artist,
-            ByteVector.fromString("foobarbaz", StringType.UTF16BE),
-            ByteVector.getTextDelimiter(StringType.UTF16BE),
-            testData
+        const fieldBytes = ByteVector.concatenate(
+            StringType.UTF16BE,                                     // Text encoding
+            ByteVector.fromString("image/gif", StringType.Latin1),  // Mimetype
+            ByteVector.getTextDelimiter(StringType.Latin1),         // Mimetype delimiter
+            PictureType.Artist,                                     // Type
+            ByteVector.fromString("foobarbaz", StringType.UTF16BE), // Description
+            ByteVector.getTextDelimiter(StringType.UTF16BE),        // Description delimiter
+            testData                                                // Picture bytes
         );
+        const header = new FrameHeader(FrameIdentifiers.APIC, FrameFlags.None, fieldBytes.length);
 
         // Act
-        const frame = AttachmentFrame.fromOffsetRawData(data, 2, header, 4);
+        const frame = AttachmentFrame.fromFieldBytes(header, fieldBytes, version);
 
         // Assert
-        Id3v2_AttachmentFrame_ConstructorTests.verifyFrame(
+        verifyFrame(
             frame,
             FrameIdentifiers.APIC,
             testData,
@@ -176,98 +198,60 @@ const getCustomTestFrame = (
         );
     }
 
-    @test
-    public fromOffsetRawData_apicV2() {
+    @params(StringType.Latin1, "single_byte")
+    @params(StringType.UTF16BE, "multi_byte")
+    public fromFieldBytes_apicV2(encoding: StringType) {
         // Arrange
         const testData = ByteVector.fromString("fuxbuxqux", StringType.Latin1);
-        const header = new Id3v2FrameHeader(FrameIdentifiers.APIC);
-        header.frameSize = 34;
-        const data = ByteVector.concatenate(
-            0x00, 0x00,
-            header.render(2),
-            StringType.UTF16BE,
-            ByteVector.fromString("GIF", StringType.Latin1),
-            PictureType.Artist,
-            ByteVector.fromString("foobarbaz", StringType.UTF16BE),
-            ByteVector.getTextDelimiter(StringType.UTF16BE),
-            testData
+        const fieldBytes = ByteVector.concatenate(
+            encoding,                                        // Text encoding
+            ByteVector.fromString("GIF", StringType.Latin1), // File extension
+            PictureType.Artist,                              // Type
+            ByteVector.fromString("foobarbaz", encoding),    // Description
+            ByteVector.getTextDelimiter(encoding),           // Description delimiter
+            testData                                         // Picture bytes
         );
+        const header = new FrameHeader(FrameIdentifiers.APIC, FrameFlags.None, fieldBytes.length);
 
         // Act
-        const frame = AttachmentFrame.fromOffsetRawData(data, 2, header, 2);
+        const frame = AttachmentFrame.fromFieldBytes(header, fieldBytes, Id3v2Version.V22);
 
         // Assert
-        Id3v2_AttachmentFrame_ConstructorTests.verifyFrame(
+        verifyFrame(
             frame,
             FrameIdentifiers.APIC,
             testData,
             "foobarbaz",
             undefined,
             "image/gif",
-            StringType.UTF16BE,
+            encoding,
             PictureType.Artist
         );
     }
 
-    @test
-    public fromOffsetRawData_geob_nonLatinEncoding() {
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public fromFieldBytes_geob_latinEncoding(version: Id3v2Version) {
         // Arrange
         const testData = ByteVector.fromString("fuxbuxqux", StringType.Latin1);
-        const header = new Id3v2FrameHeader(FrameIdentifiers.GEOB);
-        header.frameSize = 60;
-        const data = ByteVector.concatenate(
-            0x00, 0x00,
-            header.render(4),
-            StringType.UTF16BE,
-            ByteVector.fromString("image/gif", StringType.Latin1),
-            ByteVector.getTextDelimiter(StringType.Latin1),
-            ByteVector.fromString("image.gif", StringType.UTF16BE),
-            ByteVector.getTextDelimiter(StringType.UTF16BE),
-            ByteVector.fromString("foobarbaz", StringType.UTF16BE),
-            ByteVector.getTextDelimiter(StringType.UTF16BE),
-            testData
+        const fieldBytes = ByteVector.concatenate(
+            StringType.Latin1,                                     // Encoding
+            ByteVector.fromString("image/gif", StringType.Latin1), // Mimetype
+            ByteVector.getTextDelimiter(StringType.Latin1),        // Mimetype delimiter
+            ByteVector.fromString("image.gif", StringType.Latin1), // Filename
+            ByteVector.getTextDelimiter(StringType.Latin1),        // Filename delimiter
+            ByteVector.fromString("foobarbaz", StringType.Latin1), // Description
+            ByteVector.getTextDelimiter(StringType.Latin1),        // Description delimiter
+            testData                                               // Attachment bytes
         );
+        const header = new FrameHeader(FrameIdentifiers.GEOB, FrameFlags.None, fieldBytes.length);
 
         // Act
-        const frame = AttachmentFrame.fromOffsetRawData(data, 2, header, 4);
+        const frame = AttachmentFrame.fromFieldBytes(header, fieldBytes, version);
 
         // Assert
-        Id3v2_AttachmentFrame_ConstructorTests.verifyFrame(
-            frame,
-            FrameIdentifiers.GEOB,
-            testData,
-            "foobarbaz",
-            "image.gif",
-            "image/gif",
-            StringType.UTF16BE,
-            PictureType.NotAPicture
-        );
-    }
-
-    @test
-    public fromOffsetRawData_geob_latinEncoding() {
-        // Arrange
-        const testData = ByteVector.fromString("fuxbuxqux", StringType.Latin1);
-        const header = new Id3v2FrameHeader(FrameIdentifiers.GEOB);
-        header.frameSize = 60;
-        const data = ByteVector.concatenate(
-            0x00, 0x00,
-            header.render(4),
-            StringType.Latin1,
-            ByteVector.fromString("image/gif", StringType.Latin1),
-            ByteVector.getTextDelimiter(StringType.Latin1),
-            ByteVector.fromString("image.gif", StringType.Latin1),
-            ByteVector.getTextDelimiter(StringType.Latin1),
-            ByteVector.fromString("foobarbaz", StringType.Latin1),
-            ByteVector.getTextDelimiter(StringType.Latin1),
-            testData
-        );
-
-        // Act
-        const frame = AttachmentFrame.fromOffsetRawData(data, 2, header, 4);
-
-        // Assert
-        Id3v2_AttachmentFrame_ConstructorTests.verifyFrame(
+        verifyFrame(
             frame,
             FrameIdentifiers.GEOB,
             testData,
@@ -279,61 +263,38 @@ const getCustomTestFrame = (
         );
     }
 
-    @test
-    public fromOffsetRawData_apicV4() {
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public fromFieldBytes_geob_nonLatinEncoding(version: Id3v2Version) {
         // Arrange
         const testData = ByteVector.fromString("fuxbuxqux", StringType.Latin1);
-        const header = new Id3v2FrameHeader(FrameIdentifiers.APIC);
-        header.frameSize = 41;
-        const data = ByteVector.concatenate(
-            0x00, 0x00,
-            header.render(4),
-            StringType.UTF16BE,
-            ByteVector.fromString("image/gif", StringType.Latin1),
-            ByteVector.getTextDelimiter(StringType.Latin1),
-            PictureType.Artist,
-            ByteVector.fromString("foobarbaz", StringType.UTF16BE),
-            ByteVector.getTextDelimiter(StringType.UTF16BE),
-            testData
+        const fieldBytes = ByteVector.concatenate(
+            StringType.UTF16BE,                                     // Encoding
+            ByteVector.fromString("image/gif", StringType.Latin1),  // Mimetype
+            ByteVector.getTextDelimiter(StringType.Latin1),         // Mimetype delimiter
+            ByteVector.fromString("image.gif", StringType.UTF16BE), // Filename
+            ByteVector.getTextDelimiter(StringType.UTF16BE),        // Filename delimiter
+            ByteVector.fromString("foobarbaz", StringType.UTF16BE), // Description
+            ByteVector.getTextDelimiter(StringType.UTF16BE),        // Description delimiter
+            testData                                                // Attachment bytes
         );
+        const header = new FrameHeader(FrameIdentifiers.GEOB, FrameFlags.None, fieldBytes.length);
 
         // Act
-        const frame = AttachmentFrame.fromOffsetRawData(data, 2, header, 4);
+        const frame = AttachmentFrame.fromFieldBytes(header, fieldBytes, version);
 
         // Assert
-        Id3v2_AttachmentFrame_ConstructorTests.verifyFrame(
+        verifyFrame(
             frame,
-            FrameIdentifiers.APIC,
+            FrameIdentifiers.GEOB,
             testData,
             "foobarbaz",
-            undefined,
+            "image.gif",
             "image/gif",
             StringType.UTF16BE,
-            PictureType.Artist
+            PictureType.NotAPicture
         );
-    }
-
-    private static verifyFrame(
-        frame: AttachmentFrame,
-        ft: FrameIdentifier,
-        d: ByteVector,
-        desc: string,
-        fn: string,
-        mt: string,
-        te: StringType,
-        t: PictureType
-    ) {
-        assert.isOk(frame);
-        assert.equal(frame.frameClassType, FrameClassType.AttachmentFrame);
-
-        Testers.bvEqual(frame.data, d);
-        assert.strictEqual(frame.description, desc);
-        assert.strictEqual(frame.filename, fn);
-        assert.strictEqual(frame.mimeType, mt);
-        assert.strictEqual(frame.textEncoding, te);
-        assert.strictEqual(frame.type, t);
-
-        assert.strictEqual(frame.frameId, ft);
     }
 }
 
@@ -464,51 +425,48 @@ const getCustomTestFrame = (
         const output = <AttachmentFrame> frame.clone();
 
         // Assert
-        assert.isOk(output);
-        assert.equal(output.frameClassType, FrameClassType.AttachmentFrame);
-
-        Testers.bvEqual(output.data, frame.data);
-        assert.strictEqual(output.description, frame.description);
-        assert.strictEqual(output.filename, frame.filename);
-        assert.strictEqual(output.mimeType, frame.mimeType);
-        assert.strictEqual(output.textEncoding, frame.textEncoding);
-        assert.strictEqual(output.type, frame.type);
-        assert.strictEqual(frame.frameId, frame.frameId);
+        verifyFrame(
+            output,
+            frame.frameId,
+            frame.data,
+            frame.description,
+            frame.filename,
+            frame.mimeType,
+            frame.textEncoding,
+            frame.type
+        );
     }
 
     @test
-    public clone_fromOffsetRawDataUnread() {
+    public clone_fromFieldBytesUnread() {
         // Arrange
         const testData = ByteVector.fromString("fuxbuxqux", StringType.Latin1);
-        const header = new Id3v2FrameHeader(FrameIdentifiers.APIC);
-        header.frameSize = 41;
-        const data = ByteVector.concatenate(
-            0x00, 0x00,
-            header.render(4),
-            StringType.UTF16BE,
-            ByteVector.fromString("image/gif", StringType.Latin1),
-            ByteVector.getTextDelimiter(StringType.Latin1),
-            PictureType.Artist,
-            ByteVector.fromString("foobarbaz", StringType.UTF16BE),
-            ByteVector.getTextDelimiter(StringType.UTF16BE),
-            testData
+        const fieldBytes = ByteVector.concatenate(
+            StringType.UTF16BE,                                     // Encoding
+            ByteVector.fromString("image/gif", StringType.Latin1),  // Mimetype
+            ByteVector.getTextDelimiter(StringType.Latin1),         // Mimetype delimiter
+            PictureType.Artist,                                     // Type
+            ByteVector.fromString("foobarbaz", StringType.UTF16BE), // Description
+            ByteVector.getTextDelimiter(StringType.UTF16BE),        // Description delimiter
+            testData                                                // Picture bytes
         );
-        const frame = AttachmentFrame.fromOffsetRawData(data, 2, header, 4);
+        const header = new FrameHeader(FrameIdentifiers.APIC, FrameFlags.None, fieldBytes.length);
+        const frame = AttachmentFrame.fromFieldBytes(header, fieldBytes, Id3v2Version.V24);
 
         // Act
         const output = <AttachmentFrame> frame.clone();
 
         // Assert
-        assert.isOk(output);
-        assert.equal(output.frameClassType, FrameClassType.AttachmentFrame);
-
-        Testers.bvEqual(output.data, frame.data);
-        assert.strictEqual(output.description, frame.description);
-        assert.strictEqual(output.filename, frame.filename);
-        assert.strictEqual(output.mimeType, frame.mimeType);
-        assert.strictEqual(output.textEncoding, frame.textEncoding);
-        assert.strictEqual(output.type, frame.type);
-        assert.strictEqual(frame.frameId, frame.frameId);
+        verifyFrame(
+            output,
+            frame.frameId,
+            frame.data,
+            frame.description,
+            frame.filename,
+            frame.mimeType,
+            frame.textEncoding,
+            frame.type
+        );
     }
 
     @test
@@ -522,124 +480,107 @@ const getCustomTestFrame = (
         const output = <AttachmentFrame> frame.clone();
 
         // Assert
-        assert.isOk(output);
-        assert.equal(output.frameClassType, FrameClassType.AttachmentFrame);
-
-        Testers.bvEqual(output.data, frame.data);
-        assert.strictEqual(output.description, frame.description);
-        assert.strictEqual(output.filename, frame.filename);
-        assert.strictEqual(output.mimeType, frame.mimeType);
-        assert.strictEqual(output.textEncoding, frame.textEncoding);
-        assert.strictEqual(output.type, frame.type);
-        assert.strictEqual(frame.frameId, frame.frameId);
+        verifyFrame(
+            output,
+            frame.frameId,
+            frame.data,
+            frame.description,
+            frame.filename,
+            frame.mimeType,
+            frame.textEncoding,
+            frame.type
+        );
     }
 
     @test
-    public find_falsyFrames() {
-        // Act / Assert
-        assert.throws(() => { AttachmentFrame.find(undefined); });
-        assert.throws(() => { AttachmentFrame.find(null); });
+    public filterFrames_falsyFrames() {
+        Testers.testTruthy((v: Frame[]) => AttachmentFrame.filterFrames(v));
     }
 
     @test
-    public find_noFrames() {
+    public filterFrames_noFrames() {
         // Arrange
-        const frames: AttachmentFrame[] = [];
+        const frames: Frame[] = [];
 
         // Act
-        const output = AttachmentFrame.find(frames);
+        const output = AttachmentFrame.filterFrames(frames);
 
         // Assert
-        assert.isUndefined(output);
+        assert.isArray(output);
+        assert.isEmpty(output);
     }
 
     @test
-    public find_noMatchByDescription() {
+    public filterFrames_noMatch() {
         // Arrange
-        const frame1 = getTestFrame();
-        frame1.description = "fux";
-        frame1.type = PictureType.Artist;
-        const frame2 = getTestFrame();
-        frame2.description = "bux";
-        frame2.type = PictureType.Artist;
-
+        const frame1 = UnknownFrame.fromFields(FrameIdentifiers.RVRB);
+        const frame2 = UnknownFrame.fromFields(FrameIdentifiers.RVRB);
         const frames = [frame1, frame2];
 
         // Act
-        const output = AttachmentFrame.find(frames, "qux", PictureType.Artist);
+        const result = AttachmentFrame.filterFrames(frames);
 
         // Assert
-        assert.isUndefined(output);
+        assert.isArray(result);
+        assert.isEmpty(result);
     }
 
     @test
-    public find_noMatchByType() {
-        const frame1 = getTestFrame();
-        frame1.description = "qux";
-        frame1.type = PictureType.FrontCover;
-        const frame2 = getTestFrame();
-        frame2.description = "qux";
-        frame2.type = PictureType.BackCover;
+    public filterFrames_singleMatch() {
+        // Arrange
+        const frame1 = UnknownFrame.fromFields(FrameIdentifiers.RVRB);
+
+        const pic2 = Picture.fromData(ByteVector.fromUint(8888));
+        const frame2 = AttachmentFrame.fromPicture(pic2);
 
         const frames = [frame1, frame2];
 
         // Act
-        const output = AttachmentFrame.find(frames, "qux", PictureType.Artist);
+        const result = AttachmentFrame.filterFrames(frames);
 
         // Assert
-        assert.isUndefined(output);
+        assert.isArray(result);
+        assert.deepEqual(result, [frame2]);
     }
 
     @test
-    public find_matchWithoutDescription() {
-        const frame1 = getTestFrame();
-        frame1.type = PictureType.FrontCover;
-        const frame2 = getTestFrame();
-        frame2.type = PictureType.BackCover;
+    public filterFrames_multipleMatches() {
+        // Arrange
+        const frame1 = UnknownFrame.fromFields(FrameIdentifiers.RVRB);
 
-        const frames = [frame1, frame2];
+        const pic2 = Picture.fromData(ByteVector.fromUint(8888));
+        const frame2 = AttachmentFrame.fromPicture(pic2);
+
+        const pic3 = Picture.fromData(ByteVector.fromUint(9999));
+        const frame3 = AttachmentFrame.fromPicture(pic3);
+
+        const frames = [frame1, frame2, frame3];
 
         // Act
-        const output = AttachmentFrame.find(frames, undefined, PictureType.BackCover);
+        const result = AttachmentFrame.filterFrames(frames);
 
         // Assert
-        assert.strictEqual(output, frame2);
+        assert.isArray(result);
+        assert.deepEqual(result, [frame2, frame3]);
     }
 
     @test
-    public find_matchWithoutType() {
-        const frame1 = getTestFrame();
-        frame1.description = "bux";
-        frame1.type = PictureType.FrontCover;
-        const frame2 = getTestFrame();
-        frame2.description = "qux";
-        frame2.type = PictureType.BackCover;
+    public filterFrames_allMatches() {
+        // Arrange
+        const pic1 = Picture.fromData(ByteVector.fromUint(8888));
+        const frame1 = AttachmentFrame.fromPicture(pic1);
+
+        const pic2 = Picture.fromData(ByteVector.fromUint(9999));
+        const frame2 = AttachmentFrame.fromPicture(pic2);
 
         const frames = [frame1, frame2];
 
         // Act
-        const output = AttachmentFrame.find(frames, "qux");
+        const result = AttachmentFrame.filterFrames(frames);
 
         // Assert
-        assert.strictEqual(output, frame2);
-    }
-
-    @test
-    public find_matchWithoutEither() {
-        const frame1 = getTestFrame();
-        frame1.description = "bux";
-        frame1.type = PictureType.FrontCover;
-        const frame2 = getTestFrame();
-        frame2.description = "qux";
-        frame2.type = PictureType.BackCover;
-
-        const frames = [frame1, frame2];
-
-        // Act
-        const output = AttachmentFrame.find(frames);
-
-        // Assert
-        assert.strictEqual(output, frame1);
+        assert.isArray(result);
+        assert.deepEqual(result, [frame1, frame2]);
     }
 
     @test
@@ -649,20 +590,19 @@ const getCustomTestFrame = (
         const frame = getCustomTestFrame(data, "foo", "bar", "this/is_not/a_mimetype", PictureType.FrontCover);
 
         // Act
-        const output = frame.render(2);
+        const output = frame.render(Id3v2Version.V22);
 
         // Assert
-        const header = new Id3v2FrameHeader(FrameIdentifiers.APIC);
-        header.frameSize = 24;
-        const expected = ByteVector.concatenate(
-            header.render(2),
-            StringType.UTF16,
-            ByteVector.fromString("XXX", StringType.Latin1),
-            PictureType.FrontCover,
-            ByteVector.fromString("foo", StringType.UTF16),
-            ByteVector.getTextDelimiter(StringType.UTF16),
-            data
+        const fieldBytes = ByteVector.concatenate(
+            StringType.UTF16,                                // Text encoding
+            ByteVector.fromString("XXX", StringType.Latin1), // File extension
+            PictureType.FrontCover,                          // Type
+            ByteVector.fromString("foo", StringType.UTF16),  // Description
+            ByteVector.getTextDelimiter(StringType.UTF16),   // Description delimiter
+            data                                             // Picture bytes
         );
+        const header = new FrameHeader(FrameIdentifiers.APIC, FrameFlags.None, fieldBytes.length);
+        const expected = ByteVector.concatenate(header.render(Id3v2Version.V22), fieldBytes);
         Testers.bvEqual(output, expected);
     }
 
@@ -673,20 +613,43 @@ const getCustomTestFrame = (
         const frame = getCustomTestFrame(data, "foo", "bar", "image/gif", PictureType.FrontCover);
 
         // Act
-        const output = frame.render(2);
+        const output = frame.render(Id3v2Version.V22);
 
         // Assert
-        const header = new Id3v2FrameHeader(FrameIdentifiers.APIC);
-        header.frameSize = 24;
-        const expected = ByteVector.concatenate(
-            header.render(2),
-            StringType.UTF16,
-            ByteVector.fromString("GIF", StringType.Latin1),
-            PictureType.FrontCover,
-            ByteVector.fromString("foo", StringType.UTF16),
-            ByteVector.getTextDelimiter(StringType.UTF16),
-            data
+        const fieldBytes = ByteVector.concatenate(
+            StringType.UTF16,                                // Text encoding (corrected)
+            ByteVector.fromString("GIF", StringType.Latin1), // File extension
+            PictureType.FrontCover,                          // Type
+            ByteVector.fromString("foo", StringType.UTF16),  // Description
+            ByteVector.getTextDelimiter(StringType.UTF16),   // Description delimiter
+            data                                             // Picture bytes
         );
+        const header = new FrameHeader(FrameIdentifiers.APIC, FrameFlags.None, fieldBytes.length);
+        const expected = ByteVector.concatenate(header.render(Id3v2Version.V22), fieldBytes);
+        Testers.bvEqual(output, expected);
+    }
+
+    @test
+    public render_apic_v3() {
+        // Arrange
+        const data = ByteVector.fromString("fuxbuxqux", StringType.UTF8);
+        const frame = getCustomTestFrame(data, "foo", "bar", "image/gif", PictureType.FrontCover);
+
+        // Act
+        const output = frame.render(Id3v2Version.V23);
+
+        // Assert
+        const fieldBytes = ByteVector.concatenate(
+            StringType.UTF16,                                      // Encoding
+            ByteVector.fromString("image/gif", StringType.Latin1), // Mimetype
+            ByteVector.getTextDelimiter(StringType.Latin1),        // Mimetype delimiter
+            PictureType.FrontCover,                                // Type
+            ByteVector.fromString("foo", StringType.UTF16),        // Description
+            ByteVector.getTextDelimiter(StringType.UTF16),         // Description delimiter
+            data                                                   // Picture bytes
+        );
+        const header = new FrameHeader(FrameIdentifiers.APIC, FrameFlags.None, fieldBytes.length);
+        const expected = ByteVector.concatenate(header.render(Id3v2Version.V23), fieldBytes);
         Testers.bvEqual(output, expected);
     }
 
@@ -697,119 +660,211 @@ const getCustomTestFrame = (
         const frame = getCustomTestFrame(data, "foo", "bar", "image/gif", PictureType.FrontCover);
 
         // Act
-        const output = frame.render(4);
+        const output = frame.render(Id3v2Version.V24);
 
         // Assert
-        const header = new Id3v2FrameHeader(FrameIdentifiers.APIC);
-        header.frameSize = 25;
-        const expected = ByteVector.concatenate(
-            header.render(4),
-            Id3v2Settings.defaultEncoding,
-            ByteVector.fromString("image/gif", StringType.Latin1),
-            ByteVector.getTextDelimiter(StringType.Latin1),
-            PictureType.FrontCover,
-            ByteVector.fromString("foo", StringType.Latin1),
-            ByteVector.getTextDelimiter(StringType.Latin1),
-            data
+        const fieldBytes = ByteVector.concatenate(
+            Id3v2Settings.defaultEncoding,                         // Encoding
+            ByteVector.fromString("image/gif", StringType.Latin1), // Mimetype
+            ByteVector.getTextDelimiter(StringType.Latin1),        // Mimetype delimiter
+            PictureType.FrontCover,                                // Type
+            ByteVector.fromString("foo", StringType.Latin1),       // Description
+            ByteVector.getTextDelimiter(StringType.Latin1),        // Description delimiter
+            data                                                   // Picture bytes
         );
+        const header = new FrameHeader(FrameIdentifiers.APIC, FrameFlags.None, fieldBytes.length);
+        const expected = ByteVector.concatenate(header.render(Id3v2Version.V24), fieldBytes);
         Testers.bvEqual(output, expected);
     }
 
-    @test
-    public render_geobNoMimeType() {
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    public render_geobWithoutMimeType_v23(version: Id3v2Version) {
         // Arrange
         const data = ByteVector.fromString("fuxbuxqux", StringType.UTF8);
         const frame = getCustomTestFrame(data, undefined, undefined, undefined, PictureType.NotAPicture);
 
         // Act
-        const output = frame.render(4);
+        const output = frame.render(version);
 
         // Assert
-        const header = new Id3v2FrameHeader(FrameIdentifiers.GEOB);
-        header.frameSize = 13;
-        const expected = ByteVector.concatenate(
-            header.render(4),
-            Id3v2Settings.defaultEncoding,
-            ByteVector.getTextDelimiter(Id3v2Settings.defaultEncoding),
-            ByteVector.getTextDelimiter(Id3v2Settings.defaultEncoding),
-            ByteVector.getTextDelimiter(Id3v2Settings.defaultEncoding),
-            data
+        const fieldBytes = ByteVector.concatenate(
+            StringType.UTF16,                               // Encoding (corrected)
+            ByteVector.getTextDelimiter(StringType.Latin1), // Mimetype delimiter
+            ByteVector.getTextDelimiter(StringType.UTF16),  // Filename delimiter
+            ByteVector.getTextDelimiter(StringType.UTF16),  // Description delimiter
+            data                                            // Attachment bytes
         );
+        const header = new FrameHeader(FrameIdentifiers.GEOB, FrameFlags.None, fieldBytes.length);
+        const expected = ByteVector.concatenate(header.render(version), fieldBytes);
         Testers.bvEqual(output, expected);
     }
 
     @test
-    public render_geobWithMimeType() {
+    public render_geobWithoutMimeType_v4() {
+        // Arrange
+        const data = ByteVector.fromString("fuxbuxqux", StringType.UTF8);
+        const frame = getCustomTestFrame(data, undefined, undefined, undefined, PictureType.NotAPicture);
+
+        // Act
+        const output = frame.render(Id3v2Version.V24);
+
+        // Assert
+        const fieldBytes = ByteVector.concatenate(Id3v2Settings.defaultEncoding,
+            ByteVector.getTextDelimiter(Id3v2Settings.defaultEncoding), // Mimetype delimiter
+            ByteVector.getTextDelimiter(Id3v2Settings.defaultEncoding), // Filename delimiter
+            ByteVector.getTextDelimiter(Id3v2Settings.defaultEncoding), // Description delimiter
+            data                                                        // Attachment bytes
+        );
+        const header = new FrameHeader(FrameIdentifiers.GEOB, FrameFlags.None, fieldBytes.length);
+        const expected = ByteVector.concatenate(header.render(Id3v2Version.V24), fieldBytes);
+        Testers.bvEqual(output, expected);
+    }
+
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    public render_geobWithMimeType_v23(version: Id3v2Version) {
         // Arrange
         const data = ByteVector.fromString("fuxbuxqux", StringType.UTF8);
         const frame = getCustomTestFrame(data, undefined, undefined, "image/gif", PictureType.NotAPicture);
 
         // Act
-        const output = frame.render(4);
+        const output = frame.render(version);
 
         // Assert
-        const header = new Id3v2FrameHeader(FrameIdentifiers.GEOB);
-        header.frameSize = 22;
-        const expected = ByteVector.concatenate(
-            header.render(4),
-            Id3v2Settings.defaultEncoding,
-            ByteVector.fromString("image/gif", Id3v2Settings.defaultEncoding),
-            ByteVector.getTextDelimiter(Id3v2Settings.defaultEncoding),
-            ByteVector.getTextDelimiter(Id3v2Settings.defaultEncoding),
-            ByteVector.getTextDelimiter(Id3v2Settings.defaultEncoding),
-            data
+        const fieldBytes = ByteVector.concatenate(
+            StringType.UTF16,                                      // Encoding (corrected)
+            ByteVector.fromString("image/gif", StringType.Latin1), // Mimetype
+            ByteVector.getTextDelimiter(StringType.Latin1),        // Mimetype delimiter
+            ByteVector.getTextDelimiter(StringType.UTF16),         // Filename delimiter
+            ByteVector.getTextDelimiter(StringType.UTF16),         // Description delimiter
+            data                                                   // Attachment bytes
         );
+        const header = new FrameHeader(FrameIdentifiers.GEOB, FrameFlags.None, fieldBytes.length);
+        const expected = ByteVector.concatenate(header.render(version), fieldBytes);
         Testers.bvEqual(output, expected);
     }
 
     @test
-    public render_geobWithMimeTypeAndFileName() {
+    public render_geobWithMimeType_v4() {
+        // Arrange
+        const data = ByteVector.fromString("fuxbuxqux", StringType.UTF8);
+        const frame = getCustomTestFrame(data, undefined, undefined, "image/gif", PictureType.NotAPicture);
+
+        // Act
+        const output = frame.render(Id3v2Version.V24);
+
+        // Assert
+        const fieldBytes = ByteVector.concatenate(
+            Id3v2Settings.defaultEncoding,                              // Encoding
+            ByteVector.fromString("image/gif", StringType.Latin1),      // Mimetype
+            ByteVector.getTextDelimiter(Id3v2Settings.defaultEncoding), // Mimetype delimiter
+            ByteVector.getTextDelimiter(Id3v2Settings.defaultEncoding), // Filename delimiter
+            ByteVector.getTextDelimiter(Id3v2Settings.defaultEncoding), // Description delimiter
+            data                                                        // Attachment bytes
+        );
+        const header = new FrameHeader(FrameIdentifiers.GEOB, FrameFlags.None, fieldBytes.length);
+        const expected = ByteVector.concatenate(header.render(Id3v2Version.V24), fieldBytes);
+        Testers.bvEqual(output, expected);
+    }
+
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    public render_geobWithMimeTypeAndFileName_v23(version: Id3v2Version) {
         // Arrange
         const data = ByteVector.fromString("fuxbuxqux", StringType.UTF8);
         const frame = getCustomTestFrame(data, undefined, "file.gif", "image/gif", PictureType.NotAPicture);
 
         // Act
-        const output = frame.render(4);
+        const output = frame.render(version);
 
         // Assert
-        const header = new Id3v2FrameHeader(FrameIdentifiers.GEOB);
-        header.frameSize = 30;
-        const expected = ByteVector.concatenate(
-            header.render(4),
-            Id3v2Settings.defaultEncoding,
-            ByteVector.fromString("image/gif", StringType.Latin1),
-            ByteVector.getTextDelimiter(StringType.Latin1),
-            ByteVector.fromString("file.gif", Id3v2Settings.defaultEncoding),
-            ByteVector.getTextDelimiter(Id3v2Settings.defaultEncoding),
-            ByteVector.getTextDelimiter(Id3v2Settings.defaultEncoding),
-            data
-        );
+        const fieldBytes = ByteVector.concatenate(
+            StringType.UTF16,                                      // Encoding (encoding)
+            ByteVector.fromString("image/gif", StringType.Latin1), // Mimetype
+            ByteVector.getTextDelimiter(StringType.Latin1),        // Mimetype delimiter
+            ByteVector.fromString("file.gif", StringType.UTF16),   // Filename
+            ByteVector.getTextDelimiter(StringType.UTF16),         // Filename delimiter
+            ByteVector.getTextDelimiter(StringType.UTF16),         // Description delimiter
+            data                                                   // Attachment bytes
+        )
+        const header = new FrameHeader(FrameIdentifiers.GEOB, FrameFlags.None, fieldBytes.length);
+        const expected = ByteVector.concatenate(header.render(version), fieldBytes);
         Testers.bvEqual(output, expected);
     }
 
     @test
-    public render_geobWithMimeTypeAndFileNameAndDescription() {
+    public render_geobWithMimeTypeAndFileName_v4() {
+        // Arrange
+        const data = ByteVector.fromString("fuxbuxqux", StringType.UTF8);
+        const frame = getCustomTestFrame(data, undefined, "file.gif", "image/gif", PictureType.NotAPicture);
+
+        // Act
+        const output = frame.render(Id3v2Version.V24);
+
+        // Assert
+        const fieldBytes = ByteVector.concatenate(
+            Id3v2Settings.defaultEncoding,                                    // Encoding
+            ByteVector.fromString("image/gif", StringType.Latin1),            // Mimetype
+            ByteVector.getTextDelimiter(StringType.Latin1),                   // Mimetype delimiter
+            ByteVector.fromString("file.gif", Id3v2Settings.defaultEncoding), // Filename
+            ByteVector.getTextDelimiter(Id3v2Settings.defaultEncoding),       // Filename delimiter
+            ByteVector.getTextDelimiter(Id3v2Settings.defaultEncoding),       // Description delimiter
+            data                                                              // Attachment bytes
+        )
+        const header = new FrameHeader(FrameIdentifiers.GEOB, FrameFlags.None, fieldBytes.length);
+        const expected = ByteVector.concatenate(header.render(Id3v2Version.V24), fieldBytes);
+        Testers.bvEqual(output, expected);
+    }
+
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    public render_geobWithMimeTypeAndFileNameAndDescription_v23(version: Id3v2Version) {
         // Arrange
         const data = ByteVector.fromString("fuxbuxqux", StringType.UTF8);
         const frame = getCustomTestFrame(data, "foobarbaz", "file.gif", "image/gif", PictureType.NotAPicture);
 
         // Act
-        const output = frame.render(4);
+        const output = frame.render(version);
 
         // Assert
-        const header = new Id3v2FrameHeader(FrameIdentifiers.GEOB);
-        header.frameSize = 39;
-        const expected = ByteVector.concatenate(
-            header.render(4),
-            Id3v2Settings.defaultEncoding,
-            ByteVector.fromString("image/gif", StringType.Latin1),
-            ByteVector.getTextDelimiter(StringType.Latin1),
-            ByteVector.fromString("file.gif", Id3v2Settings.defaultEncoding),
-            ByteVector.getTextDelimiter(Id3v2Settings.defaultEncoding),
-            ByteVector.fromString("foobarbaz", Id3v2Settings.defaultEncoding),
-            ByteVector.getTextDelimiter(Id3v2Settings.defaultEncoding),
-            data
+        const fieldBytes = ByteVector.concatenate(
+            StringType.UTF16,                                      // Encoding (corrected)
+            ByteVector.fromString("image/gif", StringType.Latin1), // Mimetype
+            ByteVector.getTextDelimiter(StringType.Latin1),        // Mimetype delimiter
+            ByteVector.fromString("file.gif", StringType.UTF16),   // Filename
+            ByteVector.getTextDelimiter(StringType.UTF16),         // Filename delimiter
+            ByteVector.fromString("foobarbaz", StringType.UTF16),  // Description
+            ByteVector.getTextDelimiter(StringType.UTF16),         // Description delimiter
+            data                                                   // Attachment bytes
         );
+        const header = new FrameHeader(FrameIdentifiers.GEOB, FrameFlags.None, fieldBytes.length);
+        const expected = ByteVector.concatenate(header.render(version), fieldBytes);
+        Testers.bvEqual(output, expected);
+    }
+
+    @test
+    public render_geobWithMimeTypeAndFileNameAndDescription_v4() {
+        // Arrange
+        const data = ByteVector.fromString("fuxbuxqux", StringType.UTF8);
+        const frame = getCustomTestFrame(data, "foobarbaz", "file.gif", "image/gif", PictureType.NotAPicture);
+
+        // Act
+        const output = frame.render(Id3v2Version.V24);
+
+        // Assert
+        const fieldBytes = ByteVector.concatenate(
+            Id3v2Settings.defaultEncoding,                                     // Encoding
+            ByteVector.fromString("image/gif", StringType.Latin1),             // Mimetype
+            ByteVector.getTextDelimiter(StringType.Latin1),                    // Mimetype delimiter
+            ByteVector.fromString("file.gif", Id3v2Settings.defaultEncoding),  // Filename
+            ByteVector.getTextDelimiter(Id3v2Settings.defaultEncoding),        // Filename delimiter
+            ByteVector.fromString("foobarbaz", Id3v2Settings.defaultEncoding), // Description
+            ByteVector.getTextDelimiter(Id3v2Settings.defaultEncoding),        // Description delimiter
+            data                                                               // Attachment bytes
+        );
+        const header = new FrameHeader(FrameIdentifiers.GEOB, FrameFlags.None, fieldBytes.length);
+        const expected = ByteVector.concatenate(header.render(Id3v2Version.V24), fieldBytes);
         Testers.bvEqual(output, expected);
     }
 }

@@ -1,25 +1,26 @@
 import AttachmentFrame from "./frames/attachmentFrame";
 import CommentsFrame from "./frames/commentsFrame";
+import Frame from "./frames/frame";
 import GenreFrame from "./frames/genreFrame";
-import Id3v2ExtendedHeader from "./id3v2ExtendedHeader";
-import Id3v2TagFooter from "./id3v2TagFooter";
+import Id3v2ExtendedHeader from "./tagHeaderExtended";
 import Id3v2Settings from "./id3v2Settings";
 import SyncData from "./syncData";
+import TagFooter from "./tagFooter";
+import TagHeader from "./tagHeader";
+import TextInformationFrame from "./frames/textInformationFrame";
 import UniqueFileIdentifierFrame from "./frames/uniqueFileIdentifierFrame";
 import UnsynchronizedLyricsFrame from "./frames/unsynchronizedLyricsFrame";
+import UrlLinkFrame from "./frames/urlLinkFrame";
+import UserTextInformationFrame from "./frames/userTextInformationFrame";
 import {ByteVector, StringType} from "../byteVector";
+import {FrameFlags, Id3v2Version, TagFlags} from "./enums";
 import {CorruptFileError, NotImplementedError, NotSupportedError} from "../errors";
 import {File, ReadStyle} from "../file";
-import {Frame, FrameClassType} from "./frames/frame";
 import {Id3v2FrameFactory} from "./frames/frameFactory";
 import {FrameIdentifier, FrameIdentifiers} from "./frameIdentifiers";
-import {Id3v2FrameFlags} from "./frames/frameHeader";
-import {Id3v2TagHeader, Id3v2TagHeaderFlags} from "./id3v2TagHeader";
 import {IPicture} from "../picture";
 import {Tag, TagTypes} from "../tag";
-import {TextInformationFrame, UserTextInformationFrame} from "./frames/textInformationFrame";
-import {UrlLinkFrame} from "./frames/urlLinkFrame";
-import {DateUtils, Guards} from "../utils";
+import {DateUtils, Guards, NumberUtils} from "../utils";
 
 /**
  * Extends {@link Tag} to provide support for reading and writing tags stored in the ID3v2 format.
@@ -30,7 +31,7 @@ export default class Id3v2Tag extends Tag {
 
     private _extendedHeader: Id3v2ExtendedHeader;
     private _frameList: Frame[] = [];
-    private _header: Id3v2TagHeader;
+    private _header: TagHeader;
     private _performersRole: string[];
 
     // #region Constructors
@@ -44,7 +45,7 @@ export default class Id3v2Tag extends Tag {
      */
     public static fromEmpty(): Id3v2Tag {
         const tag = new Id3v2Tag();
-        tag._header = new Id3v2TagHeader();
+        tag._header = new TagHeader(Id3v2Settings.defaultVersion, 0, TagFlags.None, 0);
         return tag;
     }
 
@@ -61,7 +62,7 @@ export default class Id3v2Tag extends Tag {
         }
 
         const tag = new Id3v2Tag();
-        tag._header = Id3v2TagHeader.fromData(data);
+        tag._header = TagHeader.fromData(data);
 
         // If the tag size is 0, then this is an invalid tag. Tags must contain at least one frame
         if (tag._header.tagSize === 0) {
@@ -72,7 +73,8 @@ export default class Id3v2Tag extends Tag {
             throw new CorruptFileError("Provided data does not enough tag data");
         }
 
-        tag.parse(data.subarray(Id3v2Settings.headerSize, tag._header.tagSize), undefined, 0, ReadStyle.None);
+        const tagBodyBytes = data.subarray(Id3v2Settings.headerSize, tag._header.tagSize);
+        tag.parseFromData(tagBodyBytes, ReadStyle.None);
         return tag;
     }
 
@@ -141,13 +143,13 @@ export default class Id3v2Tag extends Tag {
     /**
      * Gets the header flags applied to the current instance.
      */
-    public get flags(): Id3v2TagHeaderFlags { return this._header.flags; }
+    public get flags(): TagFlags { return this._header.flags; }
     /**
      * Sets the header flags applied to the current instance
-     * @param value Bitwise combined {@link Id3v2TagHeaderFlags} value containing flags applied to the
+     * @param value Bitwise combined {@link TagFlags} value containing flags applied to the
      *     current instance.
      */
-    public set flags(value: Id3v2TagHeaderFlags) { this._header.flags = value; }
+    public set flags(value: TagFlags) { this._header.flags = value; }
 
     /**
      * Gets all frames contained in the current instance.
@@ -180,32 +182,25 @@ export default class Id3v2Tag extends Tag {
     /**
      * Gets the ID3v2 version for the current instance.
      */
-    public get version(): number {
-        return this._header.majorVersion;
-    }
+    public get version(): Id3v2Version { return this._header.majorVersion; }
     /**
      * Sets the ID3v2 version for the current instance.
-     * @param value ID3v2 version for the current instance. Must be 2, 3, or 4.
+     * @param value ID3v2 version for the current instance
      */
-    public set version(value: number) {
+    public set version(value: Id3v2Version) {
         const originalVersion = this._header.majorVersion;
         this._header.majorVersion = value;
 
         // Migrate any incompatible frames that have direct migrations
-        if (value === 4 && (originalVersion === 2 || originalVersion === 3)) {
+        const v23ToV4 = (originalVersion === Id3v2Version.V22 || originalVersion === Id3v2Version.V23) &&
+            value === Id3v2Version.V24;
+        const v4ToV23 = originalVersion === Id3v2Version.V24 &&
+            (value === Id3v2Version.V22 || value === Id3v2Version.V23);
+        if (v23ToV4) {
             // * TYER, etc -> TDRC
-            const tyerFrames = this.getFramesByIdentifier<TextInformationFrame>(
-                FrameClassType.TextInformationFrame,
-                FrameIdentifiers.TYER
-            );
-            const tdatFrames = this.getFramesByIdentifier<TextInformationFrame>(
-                FrameClassType.TextInformationFrame,
-                FrameIdentifiers.TDAT
-            );
-            const timeFrames = this.getFramesByIdentifier<TextInformationFrame>(
-                FrameClassType.TextInformationFrame,
-                FrameIdentifiers.TIME
-            );
+            const tyerFrames = TextInformationFrame.filterFrames(this._frameList, FrameIdentifiers.TYER);
+            const tdatFrames = TextInformationFrame.filterFrames(this._frameList, FrameIdentifiers.TDAT);
+            const timeFrames = TextInformationFrame.filterFrames(this._frameList, FrameIdentifiers.TIME);
             if (tyerFrames.length > 0) {
                 this.removeFrames(FrameIdentifiers.TYER);
                 this.removeFrames(FrameIdentifiers.TDAT);
@@ -223,12 +218,9 @@ export default class Id3v2Tag extends Tag {
 
                 this.setTextFrame(FrameIdentifiers.TDRC, tdrcText);
             }
-        } else if (originalVersion === 4 && (value === 2 || value === 3)) {
+        } else if (v4ToV23) {
             // * TDRC -> TYER, etc
-            const tdrcFrames = this.getFramesByIdentifier<TextInformationFrame>(
-                FrameClassType.TextInformationFrame,
-                FrameIdentifiers.TDRC
-            );
+            const tdrcFrames = TextInformationFrame.filterFrames(this._frameList, FrameIdentifiers.TDRC);
             if (tdrcFrames.length > 0) {
                 const tdrcText = tdrcFrames[0].text[0];
                 this.removeFrames(FrameIdentifiers.TDRC);
@@ -464,28 +456,24 @@ export default class Id3v2Tag extends Tag {
      * @inheritDoc
      * @remarks Stored in the `COMM` frame
      */
-    get comment(): string {
-        const frames = this.getFramesByClassType<CommentsFrame>(FrameClassType.CommentsFrame);
-        const f = CommentsFrame.findPreferred(frames, "", Id3v2Tag.language);
-        return f ? f.toString() : undefined;
+    get comment(): string|undefined {
+        return this.getCommentFramePreferred("", Id3v2Tag.language)?.toString();
     }
     /**
      * @inheritDoc
      * @remarks Stored in the `COMM` frame
      */
     set comment(value: string) {
-        const commentFrames = this.getFramesByClassType<CommentsFrame>(FrameClassType.CommentsFrame);
-
-        // Delete the "" comment frames that are in this language
+        // Delete the "" comment frames that are in this language @TODO: That's not what this does
         if (!value) {
             this.removeFrames(FrameIdentifiers.COMM);
             return;
         }
 
         // Create or update the preferred comments frame
-        let frame = CommentsFrame.findPreferred(commentFrames, "", Id3v2Tag.language);
+        let frame = this.getCommentFramePreferred("", Id3v2Tag.language);
         if (!frame) {
-            frame = CommentsFrame.fromDescription("", Id3v2Tag.language);
+            frame = CommentsFrame.fromFields("", undefined, Id3v2Tag.language);
             this.addFrame(frame);
         }
 
@@ -553,27 +541,21 @@ export default class Id3v2Tag extends Tag {
         }
 
         // Case 1: We have a TDRC frame (v2.4), preferentially replace contents with year
-        const tdrcFrames = this.getFramesByIdentifier<TextInformationFrame>(
-            FrameClassType.TextInformationFrame,
-            FrameIdentifiers.TDRC
-        );
+        const tdrcFrames = TextInformationFrame.filterFrames(this._frameList, FrameIdentifiers.TDRC);
         if (tdrcFrames.length > 0) {
             this.setNumberFrame(FrameIdentifiers.TDRC, value, 0);
             return;
         }
 
         // Case 2: We have a TYER/TYE frame (v2.3/v2.2)
-        const tyerFrames = this.getFramesByIdentifier<TextInformationFrame>(
-            FrameClassType.TextInformationFrame,
-            FrameIdentifiers.TYER
-        );
+        const tyerFrames = TextInformationFrame.filterFrames(this._frameList, FrameIdentifiers.TYER);
         if (tyerFrames.length > 0) {
             this.setNumberFrame(FrameIdentifiers.TYER, value, 0);
             return;
         }
 
         // Case 3: We have neither type of frame, create the frame for the version of tag on disk
-        if (this.version > 3) {
+        if (this.version === Id3v2Version.V24) {
             this.setNumberFrame(FrameIdentifiers.TDRC, value, 0);
         } else {
             this.setNumberFrame(FrameIdentifiers.TYER, value, 0);
@@ -629,29 +611,22 @@ export default class Id3v2Tag extends Tag {
      * @inheritDoc
      * @remarks Stored in the `USLT` frame
      */
-    get lyrics(): string {
-        const frames = this.getFramesByClassType<UnsynchronizedLyricsFrame>(FrameClassType.UnsynchronizedLyricsFrame);
-        const frame = UnsynchronizedLyricsFrame.findPreferred(frames, "", Id3v2Tag.language);
-        return frame ? frame.toString() : undefined;
-    }
+    get lyrics(): string { return this.getLyricsFramePreferred("", Id3v2Tag.language)?.toString(); }
     /**
      * @inheritDoc
      * @remarks Stored in the `USLT` frame
      */
     set lyrics(value: string) {
-        const frames = this.getFramesByClassType<UnsynchronizedLyricsFrame>(FrameClassType.UnsynchronizedLyricsFrame);
-
-        // Delete all unsynchronized lyrics frames in this language
-        // @TODO: Verify that deleting only this language is the correct behavior
+        // Delete all unsynchronized lyrics frames in this language @TODO: That's not what this does.
         if (!value) {
             this.removeFrames(FrameIdentifiers.USLT);
             return;
         }
 
         // Find or create the appropriate unsynchronized lyrics frame
-        let frame = UnsynchronizedLyricsFrame.find(frames, "", Id3v2Tag.language);
+        let frame = this.getLyricsFramePreferred("", Id3v2Tag.language);
         if (!frame) {
-            frame = UnsynchronizedLyricsFrame.fromData("", Id3v2Tag.language);
+            frame = UnsynchronizedLyricsFrame.fromFields("", undefined, Id3v2Tag.language);
             this.addFrame(frame);
         }
         frame.text = value;
@@ -991,7 +966,7 @@ export default class Id3v2Tag extends Tag {
      * @remarks Stored in the `APIC` frame
      */
     get pictures(): IPicture[] {
-        return this.getFramesByClassType<AttachmentFrame>(FrameClassType.AttachmentFrame).slice(0);
+        return AttachmentFrame.filterFrames(this._frameList).slice(0);
     }
     /**
      * @inheritDoc
@@ -1065,63 +1040,6 @@ export default class Id3v2Tag extends Tag {
                 }
             }
         }
-    }
-
-    /**
-     * Gets all frames with a specific frame class type.
-     * NOTE: This diverges from the .NET implementation due to the inability to do type checking
-     * like in .NET (ie `x is y`). Instead, type guards are added to each frame class which provides
-     * the same functionality.
-     * @param type Class type of the frame to find
-     * @returns TFrame[] Array of frames with the specified class type
-     */
-    public getFramesByClassType<TFrame extends Frame>(type: FrameClassType): TFrame[] {
-        // TODO: Can we access static properties from TFrame? if so, can we use that to get the frame class type?
-        Guards.notNullOrUndefined(type, "type");
-
-        return <TFrame[]> this._frameList.filter((f) => f && f.frameClassType === type);
-    }
-
-    /**
-     * Gets a list of frames with the specified identifier contained in the current instance.
-     * NOTE: This implementation deviates a bit from the original .NET implementation due to the
-     * inability to do `x is y` comparison by types in typescript without type guards.
-     * `type` is the type guard for differentiating frame types. If all frames are needed
-     * use {@link frames}.
-     * @param type Type of frame to return
-     * @param ident Identifier of the frame
-     * @returns TFrame[] Array of frames with the desired frame identifier
-     */
-    public getFramesByIdentifier<TFrame extends Frame>(type: FrameClassType, ident: FrameIdentifier): TFrame[] {
-        Guards.notNullOrUndefined(type, "type");
-        Guards.truthy(ident, "ident");
-
-        return <TFrame[]> this._frameList.filter((f) => f && f.frameClassType === type && f.frameId === ident);
-    }
-
-    /**
-     * Gets the text value from a specified text information frame (or URL frame if that was
-     * specified).
-     * @param ident Frame identifier of the text information frame to get the value from
-     * @returns Text of the specified frame, or `undefined` if no value was found
-     */
-    public getTextAsString(ident: FrameIdentifier): string {
-        Guards.truthy(ident, "ident");
-
-        let frame: Frame;
-        if (ident.isUrlFrame) {
-            const frames = this.getFramesByClassType<UrlLinkFrame>(FrameClassType.UrlLinkFrame);
-            frame = UrlLinkFrame.findUrlLinkFrame(frames, ident);
-        } else if (ident === FrameIdentifiers.TCON) {
-            const frames = this.getFramesByClassType<GenreFrame>(FrameClassType.GenreFrame);
-            frame = GenreFrame.findGenreFrame(frames);
-        } else {
-            const frames = this.getFramesByClassType<TextInformationFrame>(FrameClassType.TextInformationFrame);
-            frame = TextInformationFrame.findTextInformationFrame(frames, ident);
-        }
-
-        const result = frame ? frame.toString() : undefined;
-        return result || undefined;
     }
 
     /**
@@ -1201,23 +1119,23 @@ export default class Id3v2Tag extends Tag {
         // We need to render the "tag data" first so that we have to correct size to render in the
         // tag's header. The "tag data" (everything that is included in Header.tagSize) includes
         // the extended header, frames and padding, but does not include the tag's header or footer
-        const hasFooter = (this._header.flags & Id3v2TagHeaderFlags.FooterPresent) !== 0;
-        const unsyncAtFrameLevel = (this._header.flags & Id3v2TagHeaderFlags.Unsynchronization) !== 0
-            && this.version >= 4;
-        const unsyncAtTagLevel = (this._header.flags & Id3v2TagHeaderFlags.Unsynchronization) !== 0
-            && this.version < 4;
+        const hasFooter = (this._header.flags & TagFlags.FooterPresent) !== 0;
+        const unsyncAtFrameLevel = (this._header.flags & TagFlags.Unsynchronization) !== 0
+            && this.version === Id3v2Version.V24;
+        const unsyncAtTagLevel = (this._header.flags & TagFlags.Unsynchronization) !== 0
+            && this.version !== Id3v2Version.V24;
 
         this._header.majorVersion = hasFooter ? 4 : this.version;
 
         // TODO: Render the extended header
-        this._header.flags &= ~Id3v2TagHeaderFlags.ExtendedHeader;
+        this._header.flags &= ~TagFlags.ExtendedHeader;
 
         // Loop through the frames rendering them and adding them to tag data
         const renderedFrames = this._frameList.map((frame) => {
             if (unsyncAtFrameLevel) {
-                frame.flags |= Id3v2FrameFlags.Unsynchronized;
+                frame.flags |= FrameFlags.Unsynchronized;
             }
-            if ((frame.flags & Id3v2FrameFlags.TagAlterPreservation) !== 0 ) {
+            if ((frame.flags & FrameFlags.TagAlterPreservation) !== 0 ) {
                 return undefined;
             }
 
@@ -1233,6 +1151,8 @@ export default class Id3v2Tag extends Tag {
                 }
             }
         });
+
+        // @TODO: Determine what to do with empty frames, maybe even have a setting to enable writing them
 
         // Put the tag data together and unsynchronize it.
         let frameBytes = ByteVector.concatenate(... renderedFrames);
@@ -1258,7 +1178,7 @@ export default class Id3v2Tag extends Tag {
 
         let footerBytes;
         if (hasFooter) {
-            footerBytes = Id3v2TagFooter.fromHeader(this._header).render();
+            footerBytes = TagFooter.fromHeader(this._header).render();
         }
 
         return ByteVector.concatenate(
@@ -1291,176 +1211,116 @@ export default class Id3v2Tag extends Tag {
         }
     }
 
-    /**
-     * Sets the numerical values for a specified text information frame.
-     * If both `numerator` and `denominator` are `0`, the frame will be removed
-     * from the tag. If `denominator` is zero, `numerator` will be stored by
-     * itself. Otherwise, the values will be stored as `{numerator}/{denominator}`.
-     * @param ident Identity of the frame to set
-     * @param numerator Value containing the top half of the fraction, or the number if
-     *     `denominator` is zero
-     * @param denominator Value containing the bottom half of the fraction
-     * @param minPlaces Minimum number of digits to use to display the `numerator`, if
-     *     the numerator has less than this number of digits, it will be filled with leading zeroes.
-     */
-    public setNumberFrame(ident: FrameIdentifier, numerator: number, denominator: number, minPlaces: number = 1): void {
-        Guards.truthy(ident, "ident");
-        Guards.uint(numerator, "value");
-        Guards.uint(denominator, "count");
-        Guards.byte(minPlaces, "minPlaces");
-
-        if (numerator === 0 && denominator === 0) {
-            this.removeFrames(ident);
-        } else if (denominator !== 0) {
-            const formattedNumerator = numerator.toString().padStart(minPlaces, "0");
-            this.setTextFrame(ident, `${formattedNumerator}/${denominator}`);
-        } else {
-            this.setTextFrame(ident, numerator.toString().padStart(minPlaces, "0"));
-        }
-    }
-
-    /**
-     * Sets the text for a specified text information frame.
-     * @param ident Identifier of the frame to set the data for
-     * @param text Text to set for the specified frame or `undefined`/`null`/`""` to remove all
-     *     frames with that identifier.
-     */
-    // @TODO: These methods don't cover all situations - what happens if there is >1 frame with the identity?
-    //    what happens if the user specifies a TXXX frame?
-    public setTextFrame(ident: FrameIdentifier, ...text: string[]): void {
-        Guards.truthy(ident, "ident");
-        if (!ident.isTextFrame) {
-            throw new Error("Argument error: Identifier is not a text frame.");
-        }
-        if (ident === FrameIdentifiers.TXXX) {
-            throw new Error("Argument error: TXXX frames cannot be set using this method.");
-        }
-
-        // Check if all the elements provided are empty. If they are, remove the frame.
-        if (!text.some(t => !!t)) {
-            this.removeFrames(ident);
-            return;
-        }
-
-        let frame: TextInformationFrame|GenreFrame;
-        if (ident === FrameIdentifiers.TCON) {
-            const frames = this.getFramesByClassType<GenreFrame>(FrameClassType.GenreFrame);
-            frame = GenreFrame.findGenreFrame(frames);
-            if (!frame) {
-                frame = GenreFrame.fromEncoding();
-                this.addFrame(frame);
-            }
-        } else {
-            const frames = this.getFramesByClassType<TextInformationFrame>(FrameClassType.TextInformationFrame);
-            frame = TextInformationFrame.findTextInformationFrame(frames, ident);
-            if (!frame) {
-                frame = TextInformationFrame.fromIdentifier(ident);
-                this.addFrame(frame);
-            }
-        }
-
-        frame.text = text;
-        frame.textEncoding = Id3v2Settings.defaultEncoding;
-    }
-
-    /**
-     * Sets the text for a specified URL frame.
-     * @param ident Identifier of the frame to set the data for
-     * @param text URL to set for the specified frame or `undefined`/`null`/`""` to remove all
-     *     frames with that identifier.
-     */
-    // @TODO: These methods don't cover all situations - what happens if there is >1 frame with the identity?
-    //     what happens if the user specifies a WXXX frame?
-    public setUrlFrame(ident: FrameIdentifier, text: string): void {
-        Guards.truthy(ident, "ident");
-        if (!ident.isUrlFrame) {
-            throw new Error("Argument error: Identifier is not a URL frame.");
-        }
-        if (ident === FrameIdentifiers.WXXX) {
-            throw new Error("Argument error: WXXX frames cannot be set using this method.");
-        }
-
-        if (!text) {
-            this.removeFrames(ident);
-            return;
-        }
-
-        const frames = this.getFramesByClassType<UrlLinkFrame>(FrameClassType.UrlLinkFrame);
-        let urlFrame = UrlLinkFrame.findUrlLinkFrame(frames, ident);
-        if (!urlFrame) {
-            urlFrame = UrlLinkFrame.fromIdentity(ident);
-            this.addFrame(urlFrame);
-        }
-
-        urlFrame.text = text;
-    }
-
     // #endregion
 
     // #region Protected/Private Methods
 
-    // @TODO: Split into parseFromFile and parseFromData
-    private parse(data: ByteVector, file: File, position: number, style: ReadStyle): void {
-        // If the entire tag is marked as unsynchronized, and this tag is version ID3v2.3 or lower,
-        // resynchronize it.
-        const fullTagUnsync = this._header.majorVersion < 4
-            && (this._header.flags & Id3v2TagHeaderFlags.Unsynchronization) !== 0;
+    private parseFromData(data: ByteVector, style: ReadStyle): void {
+        // Determine if the entire tag needs to be resynchronized.
+        // @TODO: How important is it to check if the version is < 4?
+        const fullTagUnsync = this.version !== Id3v2Version.V24 &&
+                              NumberUtils.hasFlag(this._header.flags, TagFlags.Unsynchronization);
 
-        // Avoid loading all the ID3 tag if PictureLazy is enabled and size is significant enough
-        // (ID3v2.4 and later only)
-        if (file && (
-            fullTagUnsync ||
-            this._header.tagSize < 1024 ||
-            (style & ReadStyle.PictureLazy) !== 0 ||
-            (this._header.flags & Id3v2TagHeaderFlags.ExtendedHeader) !== 0
-        )) {
-            file.seek(position);
-            data = file.readBlock(this._header.tagSize);
-        }
-
+        // Resynchronize the entire tag if required
         if (fullTagUnsync) {
             data = SyncData.resyncByteVector(data);
         }
 
-        let frameDataPosition = data ? 0 : position;
-        let frameDataEndPosition = (data ? data.length : this._header.tagSize) + frameDataPosition;
+        this.parseFromResynchronizedData(data, style, fullTagUnsync);
+    }
 
-        // Check for the extended header
-        // @TODO: Replace with NumberUtils.hasFlags
-        if ((this._header.flags & Id3v2TagHeaderFlags.ExtendedHeader) !== 0) {
-            this._extendedHeader = Id3v2ExtendedHeader.fromData(data, this._header.majorVersion);
+    private parseFromFile(file: File, offset: number, style: ReadStyle): void {
+        // Determine if the entire tag needs to be resynchronized.
+        // @TODO: How important is it to check if the version is < 4?
+        const fullTagUnsync = this.version !== Id3v2Version.V24 &&
+                              NumberUtils.hasFlag(this._header.flags, TagFlags.Unsynchronization);
 
-            if (this._extendedHeader.size <= data.length) {
-                frameDataPosition += this._extendedHeader.size;
-                frameDataEndPosition -= this._extendedHeader.size;
-            }
+        // 1) Resynchronize the entire tag if required
+        if (fullTagUnsync) {
+            // Full tag needs to be resynchronized. No point in trying to lazy load anything...
+            file.seek(offset);
+            let data = file.readBlock(this._header.tagSize);
+            data = SyncData.resyncByteVector(data);
+
+            return this.parseFromResynchronizedData(data, style, true);
         }
 
-        // Parse the frames
-        while (frameDataPosition < frameDataEndPosition) {
+        let position = offset;
+
+        // 2) Read extended header if required
+        if (NumberUtils.hasFlag(this._header.flags, TagFlags.ExtendedHeader)) {
+            // Extended header exists, read it and skip over it
+            this._extendedHeader = Id3v2ExtendedHeader.fromFile(file, position, this.version);
+            position += this._extendedHeader.size;
+        }
+
+        // 3) Full tag does not need to be resynchronized. We can load frames.
+        const bodyEndPosition = offset + this._header.tagSize;
+        while (position < bodyEndPosition) {
             try {
-                const frameRead = Id3v2FrameFactory.createFrame(
-                    data,
-                    file,
-                    frameDataPosition,
-                    this._header.majorVersion,
-                    fullTagUnsync
-                );
+                const result = Id3v2FrameFactory.createFrameFromFile(file, position, this.version, fullTagUnsync);
 
                 // If the frame factory returned undefined, that means we've hit the end of frames
-                if (!frameRead) {
+                if (!result) {
                     break;
                 }
 
-                // We found a frame, deconstruct the read result
-                const frame = frameRead.frame;
-                frameDataPosition = frameRead.offset;
+                position += result.totalSize;
 
-                // Only add frames that contain data
-                if (!frame || frame.size === 0) {
+                // Only add the frame if its size is > 0
+                // @TODO: How is this ever possible?
+                if (result.frame.size === 0) {
                     continue;
                 }
-                this.addFrame(frame);
+
+                this.addFrame(result.frame);
+
+            } catch (e: unknown) {
+                // If we fail at any point while trying to read the frames of the tag, we will have
+                // lost our place in the file and will have to give up reading the tag.
+                // Ok, technically we could use some heuristics to try to recover (eg, Foobar can
+                // do this), but it is a lot of effort for minimal reward.
+
+                // NOTE: It's important to not let this error propagate to the file level, else
+                // the user will not be able to recover the file.
+
+                // this.markCorrupt(e); @TODO: Add corruption reasons.
+                break;
+            }
+        }
+
+    }
+
+    private parseFromResynchronizedData(data: ByteVector, style: ReadStyle, fullTagUnsync: boolean): void {
+        let position = 0;
+
+        // 1) Check for extended header
+        if (NumberUtils.hasFlag(this._header.flags, TagFlags.ExtendedHeader)) {
+            // Extended header exists, read it and skip over it
+            this._extendedHeader = Id3v2ExtendedHeader.fromData(data, this.version);
+            position += this._extendedHeader.size;
+        }
+
+        // 2) Parse the frames
+        while (position < data.length) {
+            try {
+                const result = Id3v2FrameFactory.createFrameFromTagBytes(data, position, this.version, fullTagUnsync);
+
+                // If the frame factory returned undefined, that means we've hit the end of frames
+                if (!result) {
+                    break;
+                }
+
+                position += result.totalSize;
+
+                // Only add the frame if its size is > 0
+                // @TODO: How is this ever possible?
+                if (result.frame.size === 0) {
+                    continue;
+                }
+
+                this.addFrame(result.frame);
+
             } catch (e: unknown) {
                 // If we fail at any point while trying to read the frames of the tag, we will have
                 // lost our place in the file and will have to give up reading the tag.
@@ -1480,7 +1340,7 @@ export default class Id3v2Tag extends Tag {
         file.seek(position);
 
         const headerBlock = file.readBlock(Id3v2Settings.headerSize);
-        this._header = Id3v2TagHeader.fromData(headerBlock);
+        this._header = TagHeader.fromData(headerBlock);
 
         // If the tag size is 0, then this is an invalid tag. Tags must contain at least one frame.
         if (this._header.tagSize === 0) {
@@ -1488,28 +1348,63 @@ export default class Id3v2Tag extends Tag {
         }
 
         position += Id3v2Settings.headerSize;
-        this.parse(undefined, file, position, style);
+        this.parseFromFile(file, position, style);
     }
 
     private readFromEnd(file: File, position: number, style: ReadStyle): void {
         file.seek(position - Id3v2Settings.footerSize);
 
         const footerBlock = file.readBlock(Id3v2Settings.footerSize);
-        const footer = Id3v2TagFooter.fromData(footerBlock);
+        const footer = TagFooter.fromData(footerBlock);
         position -= footer.completeTagSize;
 
         this.readFromStart(file, position, style);
     }
 
+    private getCommentFramePreferred(description: string, language: string): CommentsFrame|undefined {
+        let frames = CommentsFrame.filterFrames(this._frameList);
+
+        // Skip iTunes comments frames if we're not looking for them
+        if (!description || !description.startsWith("iTun")) {
+            frames = frames.filter(f => !f.description.startsWith("iTun"));
+        }
+
+        if (frames.length < 2) {
+            return frames[0];
+        }
+
+        // The logic here is to map each frame to a score based on how many fields match. Then
+        // sort with the best match at the top, and return that frame.
+        return frames.map(f => {
+            const langMatchScore = f.language === language ? 2 : 0;
+            const nameMatchScore = f.description === description ? 1 : 0;
+            const score = langMatchScore + nameMatchScore;
+            return {score: score, frame: f};
+        }).sort((a, b) => b.score - a.score)[0].frame;
+    }
+
+    private getLyricsFramePreferred(description: string, language: string): UnsynchronizedLyricsFrame|undefined {
+        const frames = UnsynchronizedLyricsFrame.filterFrames(this._frameList);
+        if (frames.length < 2) {
+            return frames[0];
+        }
+
+        // Find the best match for the language
+        return frames.map(f => {
+            const langMatchScore = f.language === language ? 2 : 0;
+            const nameMatchScore = f.description === description ? 1 : 0;
+            const score = langMatchScore + nameMatchScore;
+            return {score: score, frame: f};
+        }).sort((a, b) => b.score - a.score)[0].frame;
+    }
+
     private getTextAsArray(ident: FrameIdentifier): string[] {
         if (ident === FrameIdentifiers.TCON) {
-            const frames = this.getFramesByClassType<GenreFrame>(FrameClassType.GenreFrame);
-            const frame = GenreFrame.findGenreFrame(frames);
+            const frame = GenreFrame.filterFrames(this._frameList)[0];
             return frame ? frame.text : [];
         }
 
-        const frames = this.getFramesByClassType<TextInformationFrame>(FrameClassType.TextInformationFrame);
-        const frame = TextInformationFrame.findTextInformationFrame(frames, ident);
+        const frame = TextInformationFrame.filterFrames(this._frameList, ident)[0];
         return frame ? frame.text : [];
     }
 
@@ -1534,8 +1429,8 @@ export default class Id3v2Tag extends Tag {
 
     private getUfidText(owner: string): string {
         // Get the UFID frame, frame will be undefined if nonexistent
-        const frames = this.getFramesByClassType<UniqueFileIdentifierFrame>(FrameClassType.UniqueFileIdentifierFrame);
-        const frame = UniqueFileIdentifierFrame.find(frames, owner);
+        const frames = UniqueFileIdentifierFrame.filterFrames(this._frameList);
+        const frame = frames.find(f => f.owner === owner);
 
         // If the frame existed, frame.identifier is a byte vector, get a string
         const result = frame ? frame.identifier.toString(StringType.Latin1) : undefined;
@@ -1543,20 +1438,82 @@ export default class Id3v2Tag extends Tag {
     }
 
     private getUserTextAsString(description: string, caseSensitive: boolean = true): string {
-        // Gets the TXXX frame, frame will be undefined if nonexistent
-        const frames = this.getFramesByClassType<UserTextInformationFrame>(FrameClassType.UserTextInformationFrame);
-        const frame = UserTextInformationFrame.findUserTextInformationFrame(frames, description, caseSensitive);
-
         // TXXX frames support multi-value strings, join them up and return only the text from the
         // frame
+        const frame = this.getUserTextFrame(description, caseSensitive);
         const result = frame ? frame.text.join(";") : undefined;        // TODO: Consider escaping ';' before joining?
         return result || undefined;
     }
 
+    private getUserTextFrame(description: string, caseSensitive: boolean): UserTextInformationFrame {
+        // Gets the TXXX frame, frame will be undefined if nonexistent
+        const frames = UserTextInformationFrame.filterFrames(this._frameList);
+        return frames.find(f => {
+            return caseSensitive
+                ? f.description === description
+                : f.description.toUpperCase() === description.toUpperCase();
+        });
+    }
+
+    /**
+     * Gets the text value from a specified text information frame (or URL frame if that was
+     * specified).
+     * @param ident Frame identifier of the text information frame to get the value from
+     * @returns Text of the specified frame, or `undefined` if no value was found
+     */
+    private getTextAsString(ident: FrameIdentifier): string {
+        Guards.truthy(ident, "ident");
+
+        let frame: Frame;
+        if (ident.isUrlFrame) {
+            frame = UrlLinkFrame.filterFrames(this._frameList, ident)[0];
+        } else if (ident === FrameIdentifiers.TCON) {
+            frame = GenreFrame.filterFrames(this._frameList)[0];
+        } else {
+            frame = TextInformationFrame.filterFrames(this._frameList, ident)[0];
+        }
+
+        const result = frame ? frame.toString() : undefined;
+        return result || undefined;
+    }
+
+    /**
+     * Sets the numerical values for a specified text information frame.
+     * If both `numerator` and `denominator` are `0`, the frame will be removed
+     * from the tag. If `denominator` is zero, `numerator` will be stored by
+     * itself. Otherwise, the values will be stored as `{numerator}/{denominator}`.
+     * @param ident Identity of the frame to set
+     * @param numerator Value containing the top half of the fraction, or the number if
+     *     `denominator` is zero
+     * @param denominator Value containing the bottom half of the fraction
+     * @param minPlaces Minimum number of digits to use to display the `numerator`, if
+     *     the numerator has less than this number of digits, it will be filled with leading zeroes.
+     */
+    private setNumberFrame(
+        ident: FrameIdentifier,
+        numerator: number,
+        denominator: number,
+        minPlaces: number = 1
+    ): void {
+        Guards.truthy(ident, "ident");
+        Guards.uint(numerator, "value");
+        Guards.uint(denominator, "count");
+        Guards.byte(minPlaces, "minPlaces");
+
+        if (numerator === 0 && denominator === 0) {
+            this.removeFrames(ident);
+        } else if (denominator !== 0) {
+            const formattedNumerator = numerator.toString().padStart(minPlaces, "0");
+            this.setTextFrame(ident, `${formattedNumerator}/${denominator}`);
+        } else {
+            this.setTextFrame(ident, numerator.toString().padStart(minPlaces, "0"));
+        }
+    }
+
     private setUfidText(owner: string, text: string): void {
         // Get the UFID frame, create if necessary
-        const frames = this.getFramesByClassType<UniqueFileIdentifierFrame>(FrameClassType.UniqueFileIdentifierFrame);
-        let frame = UniqueFileIdentifierFrame.find(frames, owner);
+        const frames = UniqueFileIdentifierFrame.filterFrames(this._frameList);
+        let frame = frames.find(f => f.owner === owner);
 
         // If we have a real string, convert to byte vector and apply to frame
         if (!text && frame) {
@@ -1564,16 +1521,13 @@ export default class Id3v2Tag extends Tag {
             this.removeFrame(frame);
         } else {
             const identifier = ByteVector.fromString(text, StringType.UTF8);
-            frame = UniqueFileIdentifierFrame.fromData(owner, identifier);
+            frame = UniqueFileIdentifierFrame.fromFields(owner, identifier);
             this.addFrame(frame);
         }
     }
 
     private setUserTextAsString(description: string, text: string, caseSensitive: boolean = true): void {
-        // Get the TXXX frame, create a new one if needed
-        const frames = this.getFramesByClassType<UserTextInformationFrame>(FrameClassType.UserTextInformationFrame);
-        let frame = UserTextInformationFrame.findUserTextInformationFrame(frames, description, caseSensitive);
-
+        let frame = this.getUserTextFrame(description, caseSensitive);
         if (!text) {
             // Remove the frame if it exists, otherwise do nothing
             if (frame) {
@@ -1581,11 +1535,45 @@ export default class Id3v2Tag extends Tag {
             }
         } else {
             if (!frame) {
-                frame = UserTextInformationFrame.fromDescription(description, Id3v2Settings.defaultEncoding);
+                frame = UserTextInformationFrame.fromFields(description);
                 this.addFrame(frame);
             }
             frame.text = text.split(";");
         }
+    }
+
+    /**
+     * Sets the text for a specified text information frame.
+     * @param ident Identifier of the frame to set the data for
+     * @param text Text to set for the specified frame or `undefined`/`null`/`""` to remove all
+     *     frames with that identifier.
+     */
+    // @TODO: These methods don't cover all situations - what happens if there is >1 frame with the identity?
+    //    what happens if the user specifies a TXXX frame?
+    private setTextFrame(ident: FrameIdentifier, ...text: string[]): void {
+        // Check if all the elements provided are empty. If they are, remove the frame.
+        if (!text.some(t => !!t)) {
+            this.removeFrames(ident);
+            return;
+        }
+
+        let frame: TextInformationFrame|GenreFrame;
+        if (ident === FrameIdentifiers.TCON) {
+            frame = GenreFrame.filterFrames(this._frameList)[0];
+            if (!frame) {
+                frame = GenreFrame.fromFields();
+                this.addFrame(frame);
+            }
+        } else {
+            frame = TextInformationFrame.filterFrames(this._frameList, ident)[0];
+            if (!frame) {
+                frame = TextInformationFrame.fromFields(ident);
+                this.addFrame(frame);
+            }
+        }
+
+        frame.text = text;
+        frame.textEncoding = Id3v2Settings.defaultEncoding;
     }
 
     // #endregion

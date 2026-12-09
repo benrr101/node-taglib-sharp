@@ -1,154 +1,186 @@
-import {suite, test} from "@testdeck/mocha";
+import {params, suite, test} from "@testdeck/mocha";
 import {assert} from "chai";
 
+import Frame from "../../src/id3v2/frames/frame";
 import FrameConstructorTests from "./frameConstructorTests";
+import FrameHeader from "../../src/id3v2/frames/frameHeader";
 import PopularimeterFrame from "../../src/id3v2/frames/popularimeterFrame";
 import PropertyTests from "../utilities/propertyTests";
+import UnknownFrame from "../../src/id3v2/frames/unknownFrame";
 import {ByteVector, StringType} from "../../src/byteVector";
-import {Frame, FrameClassType} from "../../src/id3v2/frames/frame";
-import {Id3v2FrameHeader} from "../../src/id3v2/frames/frameHeader";
+import {FrameFlags, Id3v2Version} from "../../src/id3v2/enums";
 import {FrameIdentifiers} from "../../src/id3v2/frameIdentifiers";
 import {Testers} from "../utilities/testers";
 
+const assertFrame = (frame: PopularimeterFrame, u: string, p: bigint, r: number) => {
+    assert.isOk(frame);
+    assert.instanceOf<PopularimeterFrame>(frame, PopularimeterFrame);
+    assert.strictEqual(frame.frameId, FrameIdentifiers.POPM);
+
+    assert.strictEqual(frame.playCount, p);
+    assert.strictEqual(frame.rating, r);
+    assert.strictEqual(frame.user, u);
+}
+
 @suite class Id3v2_PopularimeterFrame_ConstructorTests extends FrameConstructorTests {
-    public get fromOffsetRawData(): (d: ByteVector, o: number, h: Id3v2FrameHeader, v: number) => Frame {
-        return PopularimeterFrame.fromOffsetRawData;
+    public get fromFieldBytes(): (h: FrameHeader, d: ByteVector, v: Id3v2Version) => Frame {
+        return PopularimeterFrame.fromFieldBytes;
     }
 
-    @test
-    public fromUser() {
-        // Act
-        const frame = PopularimeterFrame.fromUser("fux");
-
-        // Assert
-        this.assertFrame(frame, "fux", undefined, 0);
-    }
-
-    @test
-    public fromOffsetRawData_noDelimiter() {
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public fromFieldBytes_noDelimiter(version: Id3v2Version) {
         // Arrange
-        const header = new Id3v2FrameHeader(FrameIdentifiers.POPM);
-        header.frameSize = 3;
-        const data = ByteVector.concatenate(
-            0x00, 0x00,
-            header.render(4),
-            0x01, 0x02, 0x03
-        );
+        const fieldBytes = ByteVector.fromByteArray([0x01, 0x02, 0x03]);
+        const header = new FrameHeader(FrameIdentifiers.POPM, FrameFlags.None, fieldBytes.length);
 
         // Act / Assert
-        assert.throws(() => { PopularimeterFrame.fromOffsetRawData(data, 2, header, 4); });
+        assert.throws(() => { PopularimeterFrame.fromFieldBytes(header, fieldBytes, version); });
     }
 
-    @test
-    public fromOffsetRawData_tooShort() {
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public fromFieldBytes_noRating(version: Id3v2Version) {
         // Arrange
-        const header = new Id3v2FrameHeader(FrameIdentifiers.POPM);
-        header.frameSize = 3;
-        const data = ByteVector.concatenate(
-            0x00, 0x00,
-            header.render(4),
-            0x01,
-            ByteVector.getTextDelimiter(StringType.Latin1)
+        const fieldBytes = ByteVector.concatenate(
+            ByteVector.fromString("foo@example.com", StringType.Latin1), 0x00 // Owner + delimiter
         );
+        const header = new FrameHeader(FrameIdentifiers.POPM, FrameFlags.None, fieldBytes.length);
 
         // Act / Assert
-        assert.throws(() => { PopularimeterFrame.fromOffsetRawData(data, 2, header, 4); });
+        assert.throws(() => { PopularimeterFrame.fromFieldBytes(header, fieldBytes, version); });
     }
 
-    @test
-    public fromOffsetRawData_noPlayCount() {
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public fromFieldBytes_playCountTooLong(version: Id3v2Version) {
         // Arrange
-        const header = new Id3v2FrameHeader(FrameIdentifiers.POPM);
-        header.frameSize = 9;
-        const data = ByteVector.concatenate(
-            0x00, 0x00,
-            header.render(4),
-            ByteVector.fromString("fux", StringType.Latin1),
-            ByteVector.getTextDelimiter(StringType.Latin1),
-            0x05
+        const fieldBytes = ByteVector.concatenate(
+            ByteVector.fromString("foo@example.com", StringType.Latin1), 0x00, // Owner + Delimiter
+            0xAB,                                                              // Rating
+            0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09               // Play counter (too big)
         );
-
-        // Act
-        const frame = PopularimeterFrame.fromOffsetRawData(data, 2, header, 4);
-
-        // Assert
-        this.assertFrame(frame, "fux", undefined, 0x05);
-    }
-
-    @test
-    public fromOffsetRawData_invalidPlayCountBytes() {
-        // Arrange
-        const header = new Id3v2FrameHeader(FrameIdentifiers.POPM);
-        header.frameSize = 9;
-        const data = ByteVector.concatenate(
-            0x00, 0x00,
-            header.render(4),
-            ByteVector.fromString("fux", StringType.Latin1),
-            ByteVector.getTextDelimiter(StringType.Latin1),
-            0x05,
-            0x01, 0x02, 0x03
-        );
+        const header = new FrameHeader(FrameIdentifiers.POPM, FrameFlags.None, fieldBytes.length);
 
         // Act / Assert
-        assert.throws(() => { PopularimeterFrame.fromOffsetRawData(data, 2, header, 4); });
+        assert.throws(() => { PopularimeterFrame.fromFieldBytes(header, fieldBytes, version); });
+    }
+
+    @params([0x01, 0x02, 0x03], "three_bytes")
+    @params([0x01, 0x02], "two_bytes")
+    @params([0x01], "one_byte")
+    @params([], "zero_bytes")
+    public fromFieldBytes_noPlayCount(playCountBytes: number[]) {
+        // Arrange
+        const fieldBytes = ByteVector.concatenate(
+            ByteVector.fromString("foo@example.com", StringType.Latin1), 0x00, // Owner + Delimiter
+            0xAB,                                                              // Rating
+            ByteVector.fromByteArray(playCountBytes)                           // Play counter (too small)
+        );
+
+        const header = new FrameHeader(FrameIdentifiers.POPM, FrameFlags.None, fieldBytes.length);
+
+        // Act
+        const frame = PopularimeterFrame.fromFieldBytes(header, fieldBytes, Id3v2Version.V24);
+
+        // Assert
+        assertFrame(frame, "foo@example.com", undefined, 0xAB);
+    }
+
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public fromFieldBytes_fourBytePlayCount(version: Id3v2Version) {
+        // Arrange
+        const fieldBytes = ByteVector.concatenate(
+            ByteVector.fromString("foo@example.com", StringType.Latin1), 0x00, // Owner + Delimiter
+            0xAB,                                                              // Rating
+            ByteVector.fromUint(1234)                                          // Play counter
+        );
+        const header = new FrameHeader(FrameIdentifiers.POPM, FrameFlags.None, fieldBytes.length);
+
+        // Act
+        const frame = PopularimeterFrame.fromFieldBytes(header, fieldBytes, version);
+
+        // Assert
+        assertFrame(frame, "foo@example.com", BigInt(1234), 0xAB);
+    }
+
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public fromFieldBytes_sixBytePlayCount(version: Id3v2Version) {
+        // Arrange
+        const fieldBytes = ByteVector.concatenate(
+            ByteVector.fromString("foo@example.com", StringType.Latin1), 0x00, // Owner + Delimiter
+            0xAB,                                                              // Rating
+            ByteVector.fromByteArray([0x01, 0x02, 0x03, 0x04, 0x05, 0x06])     // Play counter
+        );
+        const header = new FrameHeader(FrameIdentifiers.POPM, FrameFlags.None, fieldBytes.length);
+
+        // Act
+        const frame = PopularimeterFrame.fromFieldBytes(header, fieldBytes, version);
+
+        // Assert
+        assertFrame(frame, "foo@example.com", BigInt("1108152157446"), 0xAB);
+    }
+
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public fromFieldBytes_eightBytePlayCount(version: Id3v2Version) {
+        // Arrange
+        const fieldBytes = ByteVector.concatenate(
+            ByteVector.fromString("foo@example.com", StringType.Latin1), 0x00,         // Owner + Delimiter
+            0xAB,                                                                      // Rating
+            ByteVector.fromByteArray([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]) // Play counter
+        );
+        const header = new FrameHeader(FrameIdentifiers.POPM, FrameFlags.None, fieldBytes.length);
+
+        // Act
+        const frame = PopularimeterFrame.fromFieldBytes(header, fieldBytes, version);
+
+        // Assert
+        assertFrame(frame, "foo@example.com", BigInt("72623859790382856"), 0xAB);
     }
 
     @test
-    public fromOffsetRawData_intSizedPlayCount() {
-        // Arrange
-        const header = new Id3v2FrameHeader(FrameIdentifiers.POPM);
-        header.frameSize = 9;
-        const data = ByteVector.concatenate(
-            0x00, 0x00,
-            header.render(4),
-            ByteVector.fromString("fux", StringType.Latin1),
-            ByteVector.getTextDelimiter(StringType.Latin1),
-            0x05,
-            ByteVector.fromUint(1234)
-        );
-
+    public fromFields_noParams() {
         // Act
-        const frame = PopularimeterFrame.fromOffsetRawData(data, 2, header, 4);
+        const frame = PopularimeterFrame.fromFields();
 
         // Assert
-        this.assertFrame(frame, "fux", BigInt(1234), 0x05);
+        assertFrame(frame, "", undefined, 0);
     }
 
     @test
-    public fromOffsetRawData_longSizedPlayCount() {
-        // Arrange
-        const header = new Id3v2FrameHeader(FrameIdentifiers.POPM);
-        header.frameSize = 13;
-        const data = ByteVector.concatenate(
-            0x00, 0x00,
-            header.render(4),
-            ByteVector.fromString("fux", StringType.Latin1),
-            ByteVector.getTextDelimiter(StringType.Latin1),
-            0x05,
-            ByteVector.fromUlong(BigInt(1234))
-        );
-
+    public fromFields_withOwner() {
         // Act
-        const frame = PopularimeterFrame.fromOffsetRawData(data, 2, header, 4);
+        const frame = PopularimeterFrame.fromFields("foo");
 
         // Assert
-        this.assertFrame(frame, "fux", BigInt(1234), 0x05);
+        assertFrame(frame, "foo", undefined, 0);
     }
 
-    private assertFrame(frame: PopularimeterFrame, u: string, p: bigint, r: number) {
-        assert.isOk(frame);
-        assert.strictEqual(frame.frameClassType, FrameClassType.PopularimeterFrame);
-        assert.strictEqual(frame.frameId, FrameIdentifiers.POPM);
+    @test
+    public fromFields_withOwnerRating() {
+        // Act
+        const frame = PopularimeterFrame.fromFields("foo", 123);
 
-        if (p === undefined) {
-            assert.isUndefined(frame.playCount);
-        } else {
-            assert.isOk(frame.playCount);
-            assert.strictEqual(p, frame.playCount);
-        }
+        // Assert
+        assertFrame(frame, "foo", undefined, 123);
+    }
 
-        assert.strictEqual(frame.rating, r);
-        assert.strictEqual(frame.user, u);
+    @test
+    public fromFields_withOwnerRatingPlayCount() {
+        // Act
+        const frame = PopularimeterFrame.fromFields("foo", 123, BigInt(45678));
+
+        // Assert
+        assertFrame(frame, "foo", BigInt(45678), 123);
     }
 }
 
@@ -156,7 +188,7 @@ import {Testers} from "../utilities/testers";
     @test
     public playCount() {
         // Arrange
-        const frame = PopularimeterFrame.fromUser("fux");
+        const frame = PopularimeterFrame.fromFields();
         const set = (v: bigint) => { frame.playCount = v; };
         const get = () => frame.playCount;
 
@@ -170,7 +202,7 @@ import {Testers} from "../utilities/testers";
     @test
     public rating() {
         // Arrange
-        const frame = PopularimeterFrame.fromUser("fux");
+        const frame = PopularimeterFrame.fromFields();
         const set = (v: number) => { frame.rating = v; };
         const get = () => frame.rating;
 
@@ -184,7 +216,7 @@ import {Testers} from "../utilities/testers";
     @test
     public user() {
         // Arrange
-        const frame = PopularimeterFrame.fromUser("fux");
+        const frame = PopularimeterFrame.fromFields();
         const set = (v: string) => { frame.user = v; };
         const get = () => frame.user;
 
@@ -197,156 +229,186 @@ import {Testers} from "../utilities/testers";
 
 @suite class Id3v2_PopularimeterFrame_MethodTests {
     @test
-    public find_falsyFrames() {
-        // Act / Assert
-        Testers.testTruthy((v: PopularimeterFrame[]) => { PopularimeterFrame.find(v, "fux"); });
-    }
-
-    @test
-    public find_noFrames() {
-        // Act
-        const output = PopularimeterFrame.find([], "fux");
-
-        // Assert
-        assert.isUndefined(output);
-    }
-
-    @test
-    public find_noMatches() {
-        // Arrange
-        const frames = [
-            PopularimeterFrame.fromUser("fux")
-        ];
-
-        // Act
-        const output = PopularimeterFrame.find(frames, "bux");
-
-        // Assert
-        assert.isUndefined(output);
-    }
-
-    @test
-    public find_matches() {
-        // Arrange
-        const frames = [
-            PopularimeterFrame.fromUser("fux"),
-            PopularimeterFrame.fromUser("bux")
-        ];
-
-        // Act
-        const output = PopularimeterFrame.find(frames, "bux");
-
-        // Assert
-        assert.isOk(output);
-        assert.strictEqual(output, frames[1]);
-    }
-
-    @test
     public clone() {
         // Arrange
-        const frame = PopularimeterFrame.fromUser("fux");
-        frame.playCount = BigInt(1234);
-        frame.rating = 5;
+        const frame = PopularimeterFrame.fromFields("fux", 5, BigInt(1234));
 
         // Act
         const output = <PopularimeterFrame> frame.clone();
 
         // Assert
-        assert.isOk(output);
-        assert.strictEqual(output.frameClassType, FrameClassType.PopularimeterFrame);
-        assert.strictEqual(output.frameId, FrameIdentifiers.POPM);
-
-        assert.isOk(output.playCount);
-        assert.strictEqual(frame.playCount, output.playCount);
-
-        assert.strictEqual(output.rating, frame.rating);
-        assert.strictEqual(output.user, frame.user);
+        assertFrame(output, frame.user, frame.playCount, frame.rating);
     }
 
     @test
-    public render_noPlayCount() {
-        // Arrange
-        const header = new Id3v2FrameHeader(FrameIdentifiers.POPM);
-        header.frameSize = 5;
-        const data = ByteVector.concatenate(
-            header.render(4),
-            ByteVector.fromString("fux", StringType.Latin1),
-            ByteVector.getTextDelimiter(StringType.Latin1),
-            0x05
-        );
-        const frame = PopularimeterFrame.fromOffsetRawData(data, 0, header, 4);
-
-        // Act
-        const output = frame.render(4);
-
-        // Assert
-        assert.isOk(output);
-        Testers.bvEqual(output, data);
+    public filterFrames_falsyFrames() {
+        // Act/Assert
+        Testers.testTruthy((v: PopularimeterFrame[]) => { PopularimeterFrame.filterFrames(v); });
     }
 
     @test
-    public render_intPlayCount() {
+    public filterFrames_noFrames() {
         // Arrange
-        const header = new Id3v2FrameHeader(FrameIdentifiers.POPM);
-        header.frameSize = 9;
-        const data = ByteVector.concatenate(
-            header.render(4),
-            ByteVector.fromString("fux", StringType.Latin1),
-            ByteVector.getTextDelimiter(StringType.Latin1),
-            0x05,
-            ByteVector.fromUint(1234)
-        );
-        const frame = PopularimeterFrame.fromOffsetRawData(data, 0, header, 4);
+        const frames: Frame[] = [];
 
         // Act
-        const output = frame.render(4);
+        const output = PopularimeterFrame.filterFrames(frames);
 
         // Assert
-        assert.isOk(output);
-        Testers.bvEqual(output, data);
+        assert.isArray(output);
+        assert.isEmpty(output);
     }
 
     @test
-    public render_intermediateSizePlayCount() {
+    public filterFrames_noMatch() {
         // Arrange
-        const header = new Id3v2FrameHeader(FrameIdentifiers.POPM);
-        header.frameSize = 10;
-        const data = ByteVector.concatenate(
-            header.render(4),
-            ByteVector.fromString("fux", StringType.Latin1),
-            ByteVector.getTextDelimiter(StringType.Latin1),
-            0x05,
-            0x01, 0x02, 0x03, 0x04, 0x05
-        );
-        const frame = PopularimeterFrame.fromOffsetRawData(data, 0, header, 4);
+        const frame1 = UnknownFrame.fromFields(FrameIdentifiers.RVRB);
+        const frame2 = UnknownFrame.fromFields(FrameIdentifiers.RVRB);
+        const frames = [frame1, frame2];
 
         // Act
-        const output = frame.render(4);
+        const result = PopularimeterFrame.filterFrames(frames);
 
         // Assert
-        assert.isOk(output);
-        Testers.bvEqual(output, data);
+        assert.isArray(result);
+        assert.isEmpty(result);
     }
 
     @test
-    public render_longPlayCount() {
+    public filterFrames_singleMatch() {
         // Arrange
-        const header = new Id3v2FrameHeader(FrameIdentifiers.POPM);
-        header.frameSize = 13;
-        const data = ByteVector.concatenate(
-            header.render(4),
-            ByteVector.fromString("fux", StringType.Latin1),
-            ByteVector.getTextDelimiter(StringType.Latin1),
-            0x05,
-            0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08
-        );
-        const frame = PopularimeterFrame.fromOffsetRawData(data, 0, header, 4);
+        const frame1 = UnknownFrame.fromFields(FrameIdentifiers.RVRB);
+        const frame2 = PopularimeterFrame.fromFields();
+        const frames = [frame1, frame2];
 
         // Act
-        const output = frame.render(4);
+        const result = PopularimeterFrame.filterFrames(frames);
+
+        // Assert
+        assert.isArray(result);
+        assert.deepEqual(result, [frame2]);
+    }
+
+    @test
+    public filterFrames_multipleMatches() {
+        // Arrange
+        const frame1 = UnknownFrame.fromFields(FrameIdentifiers.RVRB);
+        const frame2 = PopularimeterFrame.fromFields();
+        const frame3 = PopularimeterFrame.fromFields();
+
+        const frames = [frame1, frame2, frame3];
+
+        // Act
+        const result = PopularimeterFrame.filterFrames(frames);
+
+        // Assert
+        assert.isArray(result);
+        assert.deepEqual(result, [frame2, frame3]);
+    }
+
+    @test
+    public filterFrames_allMatches() {
+        // Arrange
+        const frame1 = PopularimeterFrame.fromFields();
+        const frame2 = PopularimeterFrame.fromFields();
+        const frames = [frame1, frame2];
+
+        // Act
+        const result = PopularimeterFrame.filterFrames(frames);
+
+        // Assert
+        assert.isArray(result);
+        assert.deepEqual(result, [frame1, frame2]);
+    }
+
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public render_noPlayCount(version: Id3v2Version) {
+        // Arrange
+        const frame = PopularimeterFrame.fromFields("foo@example.com", 0xAB);
+
+        // Act
+        const output = frame.render(version);
 
         // Assert
         assert.isOk(output);
-        Testers.bvEqual(output, data);
+
+        const fieldBytes = ByteVector.concatenate(
+            ByteVector.fromString("foo@example.com", StringType.Latin1), 0x00, // Owner + delimiter
+            0xAB                                                               // Rating
+        );
+        const header = new FrameHeader(FrameIdentifiers.POPM, FrameFlags.None, fieldBytes.length);
+        const expected = ByteVector.concatenate(header.render(version), fieldBytes);
+        Testers.bvEqual(output, expected);
+    }
+
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public render_fourBytePlayCount(version: Id3v2Version) {
+        // Arrange
+        const frame = PopularimeterFrame.fromFields("foo@example.com", 0xAB, BigInt(1234));
+
+        // Act
+        const output = frame.render(version);
+
+        // Assert
+        assert.isOk(output);
+
+        const fieldBytes = ByteVector.concatenate(
+            ByteVector.fromString("foo@example.com", StringType.Latin1), 0x00, // Owner + delimiter
+            0xAB,                                                              // Rating
+            ByteVector.fromUint(1234)                                          // Play counter
+        );
+        const header = new FrameHeader(FrameIdentifiers.POPM, FrameFlags.None, fieldBytes.length);
+        const expected = ByteVector.concatenate(header.render(version), fieldBytes);
+        Testers.bvEqual(output, expected);
+    }
+
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public render_sixBytePlayCount(version: Id3v2Version) {
+        // Arrange
+        const frame = PopularimeterFrame.fromFields("foo@example.com", 0xAB, BigInt("1108152157446"));
+
+        // Act
+        const output = frame.render(version);
+
+        // Assert
+        assert.isOk(output);
+
+        const fieldBytes = ByteVector.concatenate(
+            ByteVector.fromString("foo@example.com", StringType.Latin1), 0x00, // Owner + delimiter
+            0xAB,                                                              // Rating
+            ByteVector.fromByteArray([0x01, 0x02, 0x03, 0x04, 0x05, 0x06])     // Play counter
+        );
+        const header = new FrameHeader(FrameIdentifiers.POPM, FrameFlags.None, fieldBytes.length);
+        const expected = ByteVector.concatenate(header.render(version), fieldBytes);
+        Testers.bvEqual(output, expected);
+    }
+
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public render_eightBytePlayCount(version: Id3v2Version) {
+        // Arrange
+        const frame = PopularimeterFrame.fromFields("foo@example.com", 0xAB, BigInt("72623859790382856"));
+
+        // Act
+        const output = frame.render(version);
+
+        // Assert
+        assert.isOk(output);
+
+        const fieldBytes = ByteVector.concatenate(
+            ByteVector.fromString("foo@example.com", StringType.Latin1), 0x00,         // Owner + delimiter
+            0xAB,                                                                      // Rating
+            ByteVector.fromByteArray([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]) // Play counter
+        );
+        const header = new FrameHeader(FrameIdentifiers.POPM, FrameFlags.None, fieldBytes.length);
+        const expected = ByteVector.concatenate(header.render(version), fieldBytes);
+        Testers.bvEqual(output, expected);
     }
 }

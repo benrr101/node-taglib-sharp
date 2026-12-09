@@ -1,15 +1,26 @@
-import {suite, test} from "@testdeck/mocha";
+import {params, suite, test} from "@testdeck/mocha";
 import {assert} from "chai";
 
+import Frame from "../../src/id3v2/frames/frame";
 import FrameConstructorTests from "./frameConstructorTests";
+import FrameHeader from "../../src/id3v2/frames/frameHeader";
 import PropertyTests from "../utilities/propertyTests";
+import UnknownFrame from "../../src/id3v2/frames/unknownFrame";
 import {ByteVector} from "../../src/byteVector";
+import {EventType, FrameFlags, Id3v2Version, TimestampFormat} from "../../src/id3v2/enums";
 import {EventTimeCode, EventTimeCodeFrame} from "../../src/id3v2/frames/eventTimeCodeFrame";
-import {Frame, FrameClassType} from "../../src/id3v2/frames/frame";
-import {Id3v2FrameFlags, Id3v2FrameHeader} from "../../src/id3v2/frames/frameHeader";
 import {FrameIdentifiers} from "../../src/id3v2/frameIdentifiers";
 import {Testers} from "../utilities/testers";
-import {EventType, TimestampFormat} from "../../src/id3v2/utilTypes";
+
+const assertFrame = (frame: EventTimeCodeFrame, e: EventTimeCode[], t: TimestampFormat) => {
+    assert.isOk(frame);
+    assert.instanceOf<EventTimeCodeFrame>(frame, EventTimeCodeFrame);
+    assert.strictEqual(frame.frameId, FrameIdentifiers.ETCO);
+    assert.isTrue((frame.flags | FrameFlags.FileAlterPreservation) > 0);
+
+    assert.deepStrictEqual(frame.events, e);
+    assert.strictEqual(frame.timestampFormat, t);
+}
 
 @suite class Id3v2_EventTimeCodeTests {
     @test
@@ -88,80 +99,104 @@ import {EventType, TimestampFormat} from "../../src/id3v2/utilTypes";
 }
 
 @suite class Id3v2_EventTimeCodeFrame_ConstructorTests extends FrameConstructorTests {
-    public get fromOffsetRawData(): (d: ByteVector, o: number, h: Id3v2FrameHeader, v: number) => Frame {
-        return EventTimeCodeFrame.fromOffsetRawData;
+    public get fromFieldBytes(): (h: FrameHeader, d: ByteVector, v: Id3v2Version) => Frame {
+        return EventTimeCodeFrame.fromFieldBytes;
     }
 
-    @test
-    public fromEmpty() {
-        // Act
-        const output = EventTimeCodeFrame.fromEmpty();
-
-        // Assert
-        Id3v2_EventTimeCodeFrame_ConstructorTests.assertFrame(output, [], TimestampFormat.Unknown);
-    }
-
-    @test
-    public fromTimestampFormat() {
-        // Act
-        const output = EventTimeCodeFrame.fromTimestampFormat(TimestampFormat.AbsoluteMilliseconds);
-
-        // Assert
-        Id3v2_EventTimeCodeFrame_ConstructorTests.assertFrame(output, [], TimestampFormat.AbsoluteMilliseconds);
-    }
-
-    @test
-    public fromOffsetRawData_noEvents() {
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public fromFieldBytes_notEnoughBytes(version: Id3v2Version) {
         // Arrange
-        const header = new Id3v2FrameHeader(FrameIdentifiers.ETCO);
-        header.frameSize = 1;
-        const data = ByteVector.concatenate(
-            0x00, 0x00,
-            header.render(4),
-            TimestampFormat.AbsoluteMilliseconds
-        );
+        const fieldBytes = ByteVector.empty();
+        const header = new FrameHeader(FrameIdentifiers.ETCO, FrameFlags.None, fieldBytes.length);
 
-        // Act
-        const frame = EventTimeCodeFrame.fromOffsetRawData(data, 2, header, 4);
-
-        // Assert
-        Id3v2_EventTimeCodeFrame_ConstructorTests.assertFrame(frame, [], TimestampFormat.AbsoluteMilliseconds);
+        // Act / Assert
+        assert.throws(() => { EventTimeCodeFrame.fromFieldBytes(header, fieldBytes, version); });
     }
 
-    @test
-    public fromOffsetRawData_withEvents() {
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public fromFieldBytes_noEvents(version: Id3v2Version) {
         // Arrange
-        const header = new Id3v2FrameHeader(FrameIdentifiers.ETCO);
-        header.frameSize = 11;
+        const fieldBytes = ByteVector.fromByte(TimestampFormat.AbsoluteMilliseconds);
+        const header = new FrameHeader(FrameIdentifiers.ETCO, FrameFlags.None, fieldBytes.length);
+
+        // Act
+        const frame = EventTimeCodeFrame.fromFieldBytes(header, fieldBytes, version);
+
+        // Assert
+        assertFrame(frame, [], TimestampFormat.AbsoluteMilliseconds);
+    }
+
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public fromFieldBytes_withEvents(version: Id3v2Version) {
+        // Arrange
         const event1 = new EventTimeCode(EventType.Profanity, 123);
         const event2 = new EventTimeCode(EventType.KeyChange, 456);
-        const data = ByteVector.concatenate(
-            0x00, 0x00,
-            header.render(4),
-            TimestampFormat.AbsoluteMilliseconds,
-            event1.render(),
-            event2.render()
+        const fieldBytes = ByteVector.concatenate(
+            TimestampFormat.AbsoluteMilliseconds, // Timecode format
+            event1.render(),                      // Event 1
+            event2.render()                       // Event 2
         );
+        const header = new FrameHeader(FrameIdentifiers.ETCO, FrameFlags.None, fieldBytes.length);
 
         // Act
-        const frame = EventTimeCodeFrame.fromOffsetRawData(data, 2, header, 4);
+        const frame = EventTimeCodeFrame.fromFieldBytes(header, fieldBytes, version);
 
         // Assert
-        Id3v2_EventTimeCodeFrame_ConstructorTests.assertFrame(
-            frame,
-            [event1, event2],
-            TimestampFormat.AbsoluteMilliseconds
-        );
+        assertFrame(frame, [event1, event2], TimestampFormat.AbsoluteMilliseconds);
     }
 
-    private static assertFrame(frame: EventTimeCodeFrame, e: EventTimeCode[], t: TimestampFormat) {
-        assert.isOk(frame);
-        assert.strictEqual(frame.frameClassType, FrameClassType.EventTimeCodeFrame);
-        assert.strictEqual(frame.frameId, FrameIdentifiers.ETCO);
-        assert.isTrue((frame.flags | Id3v2FrameFlags.FileAlterPreservation) > 0);
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public fromFieldBytes_incompleteEvent(version: Id3v2Version) {
+        // Arrange
+        const event1 = new EventTimeCode(EventType.Profanity, 123);
+        const event2 = new EventTimeCode(EventType.KeyChange, 456);
+        const fieldBytes = ByteVector.concatenate(
+            TimestampFormat.AbsoluteMilliseconds, // Timecode type
+            event1.render(),                      // Event 1
+            event2.render().subarray(0, 3)        // Event 2 (incomplete)
+        );
+        const header = new FrameHeader(FrameIdentifiers.ETCO, FrameFlags.None, fieldBytes.length);
 
-        assert.deepStrictEqual(frame.events, e);
-        assert.strictEqual(frame.timestampFormat, t);
+        // Act / Assert
+        assert.throws(() => EventTimeCodeFrame.fromFieldBytes(header, fieldBytes, version));
+    }
+
+    @test
+    public fromFields_withNothing() {
+        // Act
+        const output = EventTimeCodeFrame.fromFields();
+
+        // Assert
+        assertFrame(output, [], TimestampFormat.Unknown);
+    }
+
+    @test
+    public fromFields_withTimestampFormat() {
+        // Act
+        const output = EventTimeCodeFrame.fromFields(TimestampFormat.AbsoluteMilliseconds);
+
+        // Assert
+        assertFrame(output, [], TimestampFormat.AbsoluteMilliseconds);
+    }
+
+    @test
+    public fromFields_withTimestampFormatEvents() {
+        // Arrange
+        const events = [new EventTimeCode(EventType.Profanity, 12345)];
+
+        // Act
+        const output = EventTimeCodeFrame.fromFields(TimestampFormat.AbsoluteMilliseconds, events);
+
+        // Assert
+        assertFrame(output, events, TimestampFormat.AbsoluteMilliseconds);
     }
 }
 
@@ -169,7 +204,7 @@ import {EventType, TimestampFormat} from "../../src/id3v2/utilTypes";
     @test
     public events() {
         // Arrange
-        const frame = EventTimeCodeFrame.fromTimestampFormat(TimestampFormat.AbsoluteMilliseconds);
+        const frame = EventTimeCodeFrame.fromFields(TimestampFormat.AbsoluteMilliseconds);
         const set = (v: EventTimeCode[]) => { frame.events = v; };
         const get = () => frame.events;
 
@@ -183,14 +218,12 @@ import {EventType, TimestampFormat} from "../../src/id3v2/utilTypes";
     @test
     public timeStampFormat() {
         // Arrange
-        const frame = EventTimeCodeFrame.fromTimestampFormat(TimestampFormat.AbsoluteMilliseconds);
+        const frame = EventTimeCodeFrame.fromFields(TimestampFormat.AbsoluteMilliseconds);
 
         // Act / Assert
-        PropertyTests.propertyRoundTrip(
-            (v) => { frame.timestampFormat = v; },
-            () => frame.timestampFormat,
-            TimestampFormat.AbsoluteMpegFrames
-        );
+        const get = () => frame.timestampFormat;
+        const set = (v: TimestampFormat) => { frame.timestampFormat = v; };
+        PropertyTests.propertyRoundTrip(set, get, TimestampFormat.AbsoluteMpegFrames);
     }
 }
 
@@ -198,51 +231,152 @@ import {EventType, TimestampFormat} from "../../src/id3v2/utilTypes";
     @test
     public clone() {
         // Arrange
-        const frame = EventTimeCodeFrame.fromTimestampFormat(TimestampFormat.AbsoluteMilliseconds);
-        const event1 = new EventTimeCode(EventType.Profanity, 123);
-        const event2 = new EventTimeCode(EventType.ProfanityEnd, 456);
-        frame.events = [event1, event2];
+        const frame = EventTimeCodeFrame.fromFields(
+            TimestampFormat.AbsoluteMilliseconds,
+            [new EventTimeCode(EventType.Profanity, 123), new EventTimeCode(EventType.ProfanityEnd, 456)]);
 
         // Act
         const output = <EventTimeCodeFrame> frame.clone();
 
         // Assert
-        assert.isOk(output);
-        assert.strictEqual(output.frameClassType, FrameClassType.EventTimeCodeFrame);
-        assert.strictEqual(output.frameId, FrameIdentifiers.ETCO);
-        assert.isTrue((output.flags | Id3v2FrameFlags.FileAlterPreservation) > 0);
-
-        assert.deepStrictEqual(output.events, frame.events);
-        assert.strictEqual(output.timestampFormat, frame.timestampFormat);
+        assertFrame(output, frame.events, frame.timestampFormat);
     }
 
     @test
-    public render() {
+    public filterFrames_falsyFrames() {
+        // Act/Assert
+        Testers.testTruthy((v: Frame[]) => { EventTimeCodeFrame.filterFrames(v); });
+    }
+
+    @test
+    public filterFrames_noFrames() {
         // Arrange
-        const header = new Id3v2FrameHeader(FrameIdentifiers.ETCO);
-        header.frameSize = 11;
-        const event2 = new EventTimeCode(EventType.KeyChange, 456);
-        const event1 = new EventTimeCode(EventType.Profanity, 123);
-        const data = ByteVector.concatenate(
-            header.render(4),
-            TimestampFormat.AbsoluteMilliseconds,
-            event2.render(),    // Force events to be sorted
-            event1.render()
-        );
-        const frame = EventTimeCodeFrame.fromOffsetRawData(data, 0, header, 4);
+        const frames: Frame[] = [];
 
         // Act
-        const output = frame.render(4);
+        const output = EventTimeCodeFrame.filterFrames(frames);
 
         // Assert
-        const expected = ByteVector.concatenate(
-            header.render(4),
-            TimestampFormat.AbsoluteMilliseconds,
-            event1.render(),
-            event2.render()
-        );
+        assert.isArray(output);
+        assert.isEmpty(output);
+    }
 
+    @test
+    public filterFrames_noMatch() {
+        // Arrange
+        const frame1 = UnknownFrame.fromFields(FrameIdentifiers.RVRB);
+        const frame2 = UnknownFrame.fromFields(FrameIdentifiers.RVRB);
+        const frames = [frame1, frame2];
+
+        // Act
+        const result = EventTimeCodeFrame.filterFrames(frames);
+
+        // Assert
+        assert.isArray(result);
+        assert.isEmpty(result);
+    }
+
+    @test
+    public filterFrames_singleMatch() {
+        // Arrange
+        const frame1 = UnknownFrame.fromFields(FrameIdentifiers.RVRB);
+        const frame2 = EventTimeCodeFrame.fromFields();
+        const frames = [frame1, frame2];
+
+        // Act
+        const result = EventTimeCodeFrame.filterFrames(frames);
+
+        // Assert
+        assert.isArray(result);
+        assert.deepEqual(result, [frame2]);
+    }
+
+    @test
+    public filterFrames_multipleMatches() {
+        // Arrange
+        const frame1 = UnknownFrame.fromFields(FrameIdentifiers.RVRB);
+        const frame2 = EventTimeCodeFrame.fromFields();
+        const frame3 = EventTimeCodeFrame.fromFields();
+
+        const frames = [frame1, frame2, frame3];
+
+        // Act
+        const result = EventTimeCodeFrame.filterFrames(frames);
+
+        // Assert
+        assert.isArray(result);
+        assert.deepEqual(result, [frame2, frame3]);
+    }
+
+    @test
+    public filterFrames_allMatches() {
+        // Arrange
+        const frame1 = EventTimeCodeFrame.fromFields();
+        const frame2 = EventTimeCodeFrame.fromFields();
+        const frames = [frame1, frame2];
+
+        // Act
+        const result = EventTimeCodeFrame.filterFrames(frames);
+
+        // Assert
+        assert.isArray(result);
+        assert.deepEqual(result, [frame1, frame2]);
+    }
+
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public render_withoutEvents(version: Id3v2Version) {
+        // Arrange
+        const frame = EventTimeCodeFrame.fromFields();
+        frame.timestampFormat = TimestampFormat.AbsoluteMpegFrames;
+        frame.events = [];
+
+        // Act
+        const output = frame.render(version);
+
+        // Assert
         assert.isOk(output);
+
+        const fieldBytes = ByteVector.fromByte(TimestampFormat.AbsoluteMpegFrames);
+        const header = new FrameHeader(
+            FrameIdentifiers.ETCO,
+            FrameFlags.FileAlterPreservation,
+            fieldBytes.length
+        );
+        const expected = ByteVector.concatenate(header.render(version), fieldBytes);
+        Testers.bvEqual(output, expected);
+    }
+
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public render_withEvents(version: Id3v2Version) {
+        // Arrange
+        const event1 = new EventTimeCode(EventType.Profanity, 123);
+        const event2 = new EventTimeCode(EventType.KeyChange, 456);
+
+        const frame = EventTimeCodeFrame.fromFields();
+        frame.timestampFormat = TimestampFormat.AbsoluteMpegFrames;
+        frame.events = [event2, event1]; // Force events to be sorted
+
+        // Act
+        const output = frame.render(version);
+
+        // Assert
+        assert.isOk(output);
+
+        const fieldBytes = ByteVector.concatenate(
+            TimestampFormat.AbsoluteMpegFrames, // Timecode format
+            event1.render(),                    // Event 1
+            event2.render()                     // Event 2
+        );
+        const header = new FrameHeader(
+            FrameIdentifiers.ETCO,
+            FrameFlags.FileAlterPreservation,
+            fieldBytes.length
+        );
+        const expected = ByteVector.concatenate(header.render(version), fieldBytes);
         Testers.bvEqual(output, expected);
     }
 }

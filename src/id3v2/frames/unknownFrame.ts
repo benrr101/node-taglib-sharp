@@ -1,71 +1,61 @@
+import Frame from "./frame";
+import FrameHeader from "./frameHeader";
 import {ByteVector} from "../../byteVector";
-import {Frame, FrameClassType} from "./frame";
-import {Id3v2FrameHeader} from "./frameHeader";
 import {FrameIdentifier} from "../frameIdentifiers";
-import {Guards} from "../../utils";
+import {ArrayUtils, Guards} from "../../utils";
+import {Id3v2Version} from "../enums";
 
 /**
  * Fallback type when no other frame class works for a given frame.
  */
 export default class UnknownFrame extends Frame {
-    private constructor(header: Id3v2FrameHeader) {
+    private constructor(header: FrameHeader) {
         super(header);
+    }
+
+    /**
+     * Constructs and initialized a new instance by storing the body bytes.
+     * @param header Header of the frame
+     * @param fieldBytes Bytes that contain the body of the frame
+     * @param _version ID3v2 version the frame was originally encoded with
+     */
+    public static fromFieldBytes(header: FrameHeader, fieldBytes: ByteVector, _version: Id3v2Version): UnknownFrame {
+        Guards.truthy(header, "header");
+        Guards.truthy(fieldBytes, "fieldBytes");
+
+        const frame = new UnknownFrame(header);
+        frame.data = fieldBytes.toByteVector();
+        return frame;
     }
 
     /**
      * Constructs and initializes a new instance with a specified type
      * @param identifier ID3v2 frame identifier
-     * @param data Contents of the frame
+     * @param data Optional, contents of the frame. If omitted, defaults to an empty
+     *     {@link ByteVector}.
      */
-    public static fromData(identifier: FrameIdentifier, data?: ByteVector): UnknownFrame {
+    public static fromFields(identifier: FrameIdentifier, data?: ByteVector): UnknownFrame {
         Guards.truthy(identifier, "identifier");
 
-        const frame = new UnknownFrame(new Id3v2FrameHeader(identifier));
-        frame.data = data?.toByteVector();
+        const frame = new UnknownFrame(new FrameHeader(identifier));
+
+        frame.data = data ?? ByteVector.empty();
         return frame;
     }
-
-    /**
-     * Constructs and initializes a new instance by reading its raw data in a specified ID3v2
-     * version. This method allows for offset reading from the data byte vector.
-     * @param data Raw representation of the new frame
-     * @param offset What offset in `data` the frame actually begins. Must be positive,
-     *     safe integer
-     * @param header Header of the frame found at `data` in the data
-     * @param version ID3v2 version the frame was originally encoded with
-     */
-    public static fromOffsetRawData(
-        data: ByteVector,
-        offset: number,
-        header: Id3v2FrameHeader,
-        version: number
-    ): UnknownFrame {
-        Guards.truthy(data, "data");
-        Guards.uint(offset, "offset");
-        Guards.truthy(header, "header");
-        Guards.byte(version, "version");
-
-        const frame = new UnknownFrame(header);
-        frame.setData(data, offset, false, version);
-        return frame;
-    }
-
-    /** @inheritDoc */
-    public get frameClassType(): FrameClassType { return FrameClassType.UnknownFrame; }
 
     /**
      * Gets and sets the field data in the current instance
      */
     public data: ByteVector;
 
-    /** @inheritDoc */
-    public clone(): Frame {
-        return UnknownFrame.fromData(this.header.frameId, this.data);
+    public static filterFrames(frames: Frame[]): UnknownFrame[] {
+        Guards.truthy(frames, "frames");
+        return ArrayUtils.ofType(frames, UnknownFrame);
     }
 
     /** @inheritDoc */
-    protected parseFields(data: ByteVector): void {
-        this.data = data.toByteVector();
+    public clone(): Frame {
+        return UnknownFrame.fromFields(this.frameId, this.data.toByteVector());
     }
 
     /** @inheritDoc */

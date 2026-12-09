@@ -1,9 +1,10 @@
+import Frame from "./frame";
+import FrameHeader from "./frameHeader";
 import {ByteVector, StringType} from "../../byteVector";
-import {CorruptFileError} from "../../errors";
-import {Frame, FrameClassType} from "./frame";
-import {Id3v2FrameHeader} from "./frameHeader";
+import {CorruptFileError, NotSupportedError} from "../../errors";
 import {FrameIdentifiers} from "../frameIdentifiers";
-import {Guards} from "../../utils";
+import {ArrayUtils, Guards} from "../../utils";
+import {Id3v2Version} from "../enums";
 
 /**
  * This class extends {@link Frame} implementing support for ID3v2 popularimeter (POPM) frames.
@@ -11,56 +12,83 @@ import {Guards} from "../../utils";
 export default class PopularimeterFrame extends Frame {
     private _playCount: bigint;
     private _rating: number;
-    private _user: string = "";
+    private _user: string;
 
     // #region Constructors
 
-    private constructor(header: Id3v2FrameHeader) {
+    private constructor(header: FrameHeader) {
         super(header);
     }
 
     /**
-     * Constructs and initializes a new instance by reading its raw data in a specified ID3v2
-     * version. This method allows for offset reading from the data byte vector.
-     * @param data Raw representation of the new frame
-     * @param offset What offset in `data` the frame actually begins. Must be positive,
-     *     safe integer
-     * @param header Header of the frame found at `data` in the data
-     * @param version ID3v2 version the frame was originally encoded with
+     * Constructs and initialized a new instance by parsing values from the field data.
+     * @param header Header of the frame
+     * @param fieldBytes Bytes that contain the body of the frame
+     * @param _version ID3v2 version the frame was originally encoded with
      */
-    public static fromOffsetRawData(
-        data: ByteVector,
-        offset: number,
-        header: Id3v2FrameHeader,
-        version: number
+    public static fromFieldBytes(
+        header: FrameHeader,
+        fieldBytes: ByteVector,
+        _version: Id3v2Version
     ): PopularimeterFrame {
-        Guards.truthy(data, "data");
-        Guards.uint(offset, "offset");
         Guards.truthy(header, "header");
-        Guards.byte(version, "version");
+        Guards.truthy(fieldBytes, "fieldBytes");
+
+        // Email to user   <text string> $00
+        // Rating          $xx
+        // Counter         $xx xx xx xx (xx ...)
 
         const frame = new PopularimeterFrame(header);
-        frame.setData(data, offset, false, version);
+
+        const delim = ByteVector.getTextDelimiter(StringType.Latin1);
+        const split = fieldBytes.split(delim, 1, 2);
+        if (split.length === 1) {
+            throw new CorruptFileError("Popularimeter frame does not contain text delimiter.");
+        }
+
+        frame._user = split[0].toString(StringType.Latin1);
+
+        if (split[1].length < 1) {
+            throw new CorruptFileError("Popularimeter frame does not contain rating byte.");
+        }
+
+        frame._rating = split[1].get(0);
+
+        const counterBytes = split[1].subarray(1);
+        if (counterBytes.length < 4) {
+            // Assume playcount wasn't provided
+            frame._playCount = undefined;
+        } else if (counterBytes.length > 8) {
+            throw new NotSupportedError("node-taglib-sharp only supports up to 64-bits of play count values.");
+        } else {
+            frame._playCount = counterBytes.toUlong();
+        }
+
         return frame;
     }
 
     /**
      * Constructs and initializes a new instance for a specified user with a rating and play count
      * of zero.
-     * @param user Email of the user that gave the rating
+     * @param user Optional, email of the user that gave the rating. If omitted, defaults to `""`.
+     * @param rating Optional, rating of the track. If omitted, defaults to 0.
+     * @param playCount Optional, number of times the track has been played.
      */
-    public static fromUser(user: string): PopularimeterFrame {
-        const frame = new PopularimeterFrame(new Id3v2FrameHeader(FrameIdentifiers.POPM));
-        frame._user = user;
+    public static fromFields(user?: string, rating?: number, playCount?: bigint): PopularimeterFrame {
+        Guards.byteOptional(rating, "rating");
+        Guards.ulongOptional(playCount, "playCount");
+
+        const frame = new PopularimeterFrame(new FrameHeader(FrameIdentifiers.POPM));
+        frame._playCount = playCount;
+        frame._rating = rating ?? 0;
+        frame._user = user ?? "";
+
         return frame;
     }
 
     // #endregion
 
     // #region Properties
-
-    /** @inheritDoc */
-    public get frameClassType(): FrameClassType { return FrameClassType.PopularimeterFrame; }
 
     /**
      * Gets the play count of the current instance
@@ -100,49 +128,14 @@ export default class PopularimeterFrame extends Frame {
 
     // #endregion
 
-    /**
-     * Gets a popularimeter frame from a specified tag that matches the given parameters
-     * @param frames List of frames to search
-     * @param user User email to use to match the frame in the `tag`
-     * @returns Frame containing the matching user or `undefined` if a match was not found
-     */
-    public static find(frames: PopularimeterFrame[], user: string): PopularimeterFrame {
+    public static filterFrames(frames: Frame[]): PopularimeterFrame[] {
         Guards.truthy(frames, "frames");
-        return frames.find((f) => f.user === user);
+        return ArrayUtils.ofType(frames, PopularimeterFrame);
     }
 
     /** @inheritDoc */
     public clone(): Frame {
-        const frame = PopularimeterFrame.fromUser(this.user);
-        frame.playCount = this.playCount;
-        frame.rating = this.rating;
-        return frame;
-    }
-
-    /** @inheritDoc */
-    protected parseFields(data: ByteVector): void {
-        const delim = ByteVector.getTextDelimiter(StringType.Latin1);
-
-        const delimIndex = data.find(delim);
-        if (delimIndex < 0) {
-            throw new CorruptFileError("Popularimeter frame does not contain a text delimiter");
-        }
-
-        const bytesAfterOwner = data.length - delimIndex - 1;
-        if (bytesAfterOwner < 1) {
-            throw new CorruptFileError("Popularimeter frame is missing rating");
-        }
-        if (bytesAfterOwner > 1 && bytesAfterOwner < 5) {
-            throw new CorruptFileError("Popularimeter frame with play count must have at least 4 bytes of play count");
-        }
-
-        this._user = data.subarray(0, delimIndex).toString(StringType.Latin1);
-        this._rating = data.get(delimIndex + 1);
-
-        // Play count may be omitted
-        if (bytesAfterOwner > 1) {
-            this._playCount = data.subarray(delimIndex + 2).toUlong();
-        }
+        return PopularimeterFrame.fromFields(this._user, this._rating, this._playCount);
     }
 
     /** @inheritDoc */

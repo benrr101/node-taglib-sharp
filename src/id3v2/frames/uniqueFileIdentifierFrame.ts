@@ -1,8 +1,10 @@
+import Frame from "./frame";
+import FrameHeader from "./frameHeader";
 import {ByteVector, StringType} from "../../byteVector";
-import {Frame, FrameClassType} from "./frame";
-import {Id3v2FrameHeader} from "./frameHeader";
+import {CorruptFileError} from "../../errors";
 import {FrameIdentifiers} from "../frameIdentifiers";
-import {Guards} from "../../utils";
+import {ArrayUtils, Guards} from "../../utils";
+import {Id3v2Version} from "../enums";
 
 /**
  * Implements support for ID3v2 Unique File Identifier (UFID) frames.
@@ -13,58 +15,62 @@ export default class UniqueFileIdentifierFrame extends Frame {
 
     // #region Constructors
 
-    private constructor(header: Id3v2FrameHeader) {
+    private constructor(header: FrameHeader) {
         super(header);
     }
 
     /**
-     * Constructs and initializes a new instance using the provided information
-     * @param owner Owner of the new frame. Should be an email or url to the database where this
-     *     unique identifier is applicable
-     * @param identifier Unique identifier to store in the frame. Must be no more than 64 bytes
+     * Constructs and initializes a new instance by parsing the fields from the field bytes.
+     * @param header Header of the frame
+     * @param fieldBytes Bytes that contain the fields of the frame
+     * @param _version ID3v2 version the frame was originally encoded with
      */
-    public static fromData(owner: string, identifier: ByteVector): UniqueFileIdentifierFrame {
-        Guards.notNullOrUndefined(owner, "owner");
-        if (identifier && identifier.length > 64) {
-            throw new Error("Argument out of range: Identifier cannot be longer than 64 bytes");
+    public static fromFieldBytes(
+        header: FrameHeader,
+        fieldBytes: ByteVector,
+        _version: Id3v2Version
+    ): UniqueFileIdentifierFrame {
+        Guards.truthy(header, "header");
+        Guards.truthy(fieldBytes, "fieldBytes");
+
+        // Owner identifier        <text string> $00
+        // Identifier              <up to 64 bytes binary data>
+
+        const delim = ByteVector.getTextDelimiter(StringType.Latin1);
+        const identifierDelimiterOffset = fieldBytes.find(delim);
+        if (identifierDelimiterOffset < 0) {
+            throw new CorruptFileError("Unique file identifier frame must contain two fields, separated by 0x00");
         }
 
-        const frame = new UniqueFileIdentifierFrame(new Id3v2FrameHeader(FrameIdentifiers.UFID));
-        frame._owner = owner;
-        frame._identifier = identifier?.toByteVector();
+        const frame = new UniqueFileIdentifierFrame(header);
+        frame._owner = fieldBytes.subarray(0, identifierDelimiterOffset).toString(StringType.Latin1);
+        frame._identifier = fieldBytes.subarray(identifierDelimiterOffset + delim.length).toByteVector();
+
         return frame;
     }
 
     /**
-     * Constructs and initializes a new instance by reading its raw data in a specified ID3v2
-     * version. This method allows for offset reading from the data byte vector.
-     * @param data Raw representation of the new frame
-     * @param offset What offset in `data` the frame actually begins. Must be positive,
-     *     safe integer
-     * @param header Header of the frame found at `data` in the data
-     * @param version ID3v2 version the frame was originally encoded with
+     * Constructs and initializes a new instance using the provided information
+     * @param owner Optional, owner of the identifier. Should be an email or url to the database
+     *     where this unique identifier is applicable. If omitted, defaults to `""`.
+     * @param identifier Optional, unique identifier to store in the frame. Must be no more than 64
+     *     bytes. If omitted, defaults to an empty {@link ByteVector}.
      */
-    public static fromOffsetRawData(
-        data: ByteVector,
-        offset: number,
-        header: Id3v2FrameHeader,
-        version: number
-    ): UniqueFileIdentifierFrame {
-        Guards.truthy(data, "data");
-        Guards.uint(offset, "offset");
-        Guards.truthy(header, "header");
+    public static fromFields(owner?: string, identifier?: ByteVector): UniqueFileIdentifierFrame {
+        if (identifier && identifier.length > 64) {
+            throw new Error("Argument out of range: Identifier cannot be longer than 64 bytes");
+        }
 
-        const frame = new UniqueFileIdentifierFrame(header);
-        frame.setData(data, offset, false, version);
+        const frame = new UniqueFileIdentifierFrame(new FrameHeader(FrameIdentifiers.UFID));
+        frame._owner = owner ?? "";
+        frame._identifier = identifier ?? ByteVector.empty();
+
         return frame;
     }
 
     // #endregion
 
     // #region Properties
-
-    /** @inheritDoc */
-    public get frameClassType(): FrameClassType { return FrameClassType.UniqueFileIdentifierFrame; }
 
     /**
      * Gets the owner of this unique ID.
@@ -90,34 +96,17 @@ export default class UniqueFileIdentifierFrame extends Frame {
 
     // #region Methods
 
-    /**
-     * Gets a unique file identifier frame from a list of frames
-     * @param frames List of frames to search
-     * @param owner Owner to match
-     * @returns Frame containing the matching user, `undefined` if a match was not found
-     */
-    public static find(frames: UniqueFileIdentifierFrame[], owner: string): UniqueFileIdentifierFrame {
+    public static filterFrames(frames: Frame[]): UniqueFileIdentifierFrame[] {
         Guards.truthy(frames, "frames");
-        return frames.find((f) => f.owner === owner);
+        return ArrayUtils.ofType(frames, UniqueFileIdentifierFrame);
     }
 
     /** @inheritDoc */
     public clone(): Frame {
-        const frame = new UniqueFileIdentifierFrame(new Id3v2FrameHeader(FrameIdentifiers.UFID));
+        const frame = new UniqueFileIdentifierFrame(new FrameHeader(FrameIdentifiers.UFID));
         frame._owner = this._owner;
         frame._identifier = this._identifier?.toByteVector();
         return frame;
-    }
-
-    /** @inheritDoc */
-    protected parseFields(data: ByteVector): void {
-        const fields = data.split(ByteVector.getTextDelimiter(StringType.Latin1));
-        if (fields.length !== 2) {
-            return;
-        }
-
-        this._owner = fields[0].toString(StringType.Latin1);
-        this._identifier = fields[1].toByteVector();
     }
 
     /** @inheritDoc */

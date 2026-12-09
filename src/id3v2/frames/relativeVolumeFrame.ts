@@ -1,58 +1,10 @@
+import Frame from "./frame";
+import FrameHeader from "./frameHeader";
 import {ByteVector, StringType} from "../../byteVector";
-import {Frame, FrameClassType} from "./frame";
-import {Id3v2FrameHeader} from "./frameHeader";
+import {ChannelType, Id3v2Version} from "../enums";
+import {CorruptFileError} from "../../errors";
 import {FrameIdentifiers} from "../frameIdentifiers";
-import {Guards, NumberUtils} from "../../utils";
-
-/**
- * Type of channel data to get from or set to a {@link RelativeVolumeFrame} object
- */
-export enum ChannelType {
-    /**
-     * Channel data for some other speaker
-     */
-    Other = 0x00,
-
-    /**
-     * Channel data for the master volume
-     */
-    MasterVolume = 0x01,
-
-    /**
-     * Channel data for the front right speaker
-     */
-    FrontRight = 0x02,
-
-    /**
-     * Channel data for front left speaker
-     */
-    FrontLeft = 0x03,
-
-    /**
-     * Channel data for center right speaker
-     */
-    BackRight = 0x04,
-
-    /**
-     * Channel data for back left speaker
-     */
-    BackLeft = 0x05,
-
-    /**
-     * Channel data for front center speaker
-     */
-    FrontCentre = 0x06,
-
-    /**
-     * Channel data for back center speaker
-     */
-    BackCenter = 0x07,
-
-    /**
-     * Channel data for subwoofer
-     */
-    Subwoofer = 0x08
-}
+import {ArrayUtils, Guards, NumberUtils} from "../../utils";
 
 /**
  * Represents the relative volume data that applies to a specific channel of the audio.
@@ -148,12 +100,25 @@ export class ChannelData {
     /**
      * Volume adjustment of the track in dB. This value is expressed as a fixed-precision value
      * betweenInclusive -64 and 64. Don't worry about the math, we'll do it for you.
-     * @param value Volume adjustment. Must be between -64 and 64, inclusive.
+     * @param value Volume adjustment. Must be between -64 and 64, exclusive.
      */
     public set volumeAdjustment(value: number) {
-        Guards.int(value, "value");
+        Guards.notNan(value, "value");
         Guards.betweenExclusive(value, -64, 64, "value");
         this._volumeAdjustment = Math.floor(value * 512);
+    }
+
+    /**
+     * Creates and returns a duplicate instance of the current object.
+     * @return {ChannelData} New instance of ChannelData with the same properties as the original
+     */
+    public clone(): ChannelData {
+        const clone = new ChannelData(this._channel);
+        clone._peakBits = this._peakBits;
+        clone._peakVolume = this._peakVolume;
+        clone._volumeAdjustment = this._volumeAdjustment;
+
+        return clone;
     }
 
     /**
@@ -166,7 +131,8 @@ export class ChannelData {
 
         // NOTE: According to the docs, peak volume is to be stored in as few bytes as possible for
         // the number of bits used to encode it. For instance, 1-8 bits peak volume must be stored
-        // in 1 byte, 8-16 in 2 bytes, etc.
+        // in 1 byte, 8-16 in 2 bytes, etc. @TODO: This is not currently being calculated as the peak
+        //                                         bits are provided by the user.
 
         const peakByteCount = Math.ceil(this._peakBits / 8);
         return ByteVector.concatenate(
@@ -181,51 +147,100 @@ export class ChannelData {
 /**
  * Extends {@link Frame}, implementing support for ID3v2 relative volume (RVA2) frames.
  */
+// @TODO: RVA2 only exists in v2.4, RVAD exists in v2.3, but it is a different format.
 export class RelativeVolumeFrame extends Frame {
-    private readonly _channels: ChannelData[] = new Array<ChannelData>(9);
+    // @TODO: Get rid of this whole "is set" malarky and just store a map of channels that are set.
+    private _channels: ChannelData[];
     private _identification: string;
 
     // #region Constructors
 
-    private constructor(header: Id3v2FrameHeader) {
+    private constructor(header: FrameHeader) {
         super(header);
+
+        // Initialize the channel data array
+        this._channels = [];
         for (let i = 0; i < 9; i++) {
-            this._channels[i] = new ChannelData(i);
+            this._channels.push(new ChannelData(i));
         }
     }
 
     /**
-     * Constructs and initializes a new instance with a specified identifier
-     * @param identification Identification ot use for the new frame
+     * Constructs and initialized a new instance by parsing values from the field data.
+     * @param header Header of the frame
+     * @param fieldBytes Bytes that contain the body of the frame
+     * @param _version ID3v2 version the frame was originally encoded with
      */
-    public static fromIdentification(identification: string): RelativeVolumeFrame {
-        const frame = new RelativeVolumeFrame(new Id3v2FrameHeader(FrameIdentifiers.RVA2));
-        frame._identification = identification;
+    public static fromFieldBytes(
+        header: FrameHeader,
+        fieldBytes: ByteVector,
+        _version: Id3v2Version
+    ): RelativeVolumeFrame {
+        Guards.truthy(header, "header");
+        Guards.truthy(fieldBytes, "fieldBytes");
+
+        // Identification          <text string> $00
+        // ---- Repeated for each channel --------------
+        // Type of channel         $xx
+        // Volume adjustment       $xx xx
+        // Bits representing peak  $xx
+        // Peak volume             $xx (xx ...)
+        // ---- Repeated for each channel --------------
+
+        const frame = new RelativeVolumeFrame(header);
+
+        const identifierEndIndex = fieldBytes.find(ByteVector.getTextDelimiter(StringType.Latin1));
+        if (identifierEndIndex < 0) {
+            throw new CorruptFileError("Relative volume frame does not contain text delimiter.");
+        }
+
+        frame._identification = fieldBytes.subarray(0, identifierEndIndex).toString(StringType.Latin1);
+
+        let pos = identifierEndIndex + 1;
+        while (pos < fieldBytes.length) {
+            // We need at least 4 bytes to determine how long the channel data is
+            if (fieldBytes.length - pos < 4) {
+                break;
+            }
+
+            const dataLength = 4 + Math.ceil(fieldBytes.get(pos + 3) / 8);
+            const dataBytes = fieldBytes.subarray(pos, dataLength);
+
+            // If we're at the end of the vector, we'll just end processing
+            if (dataBytes.length !== dataLength) {
+                break;
+            }
+
+            const channelData = ChannelData.fromData(dataBytes);
+            frame._channels[channelData.channelType] = channelData;
+            pos += dataLength;
+        }
+
         return frame;
     }
 
     /**
-     * Constructs and initializes a new instance by reading its raw data in a specified ID3v2
-     * version starting a specified offset.
-     * @param data Raw representation of the new frame
-     * @param offset Offset into `data` where the frame actually begins. Must be a
-     *     positive, 32-bit integer
-     * @param header Header of the frame found at `offset` in `data`
-     * @param version ID3v2 version the frame was originally encoded with
+     * Constructs and initializes a new instance with the specified fields.
+     * @param identification Optional, identification to use for the new frame. If omitted,
+     *     defaults to `""`.
+     * @param channels Optional, channel data for the new frame. If provided, the provided channel
+     *     data will replace the empty channel data (and duplicates will overwrite each other). If
+     *     not provided, the internal channel data will be unset for all channels.
      */
-    public static fromOffsetRawData(
-        data: ByteVector,
-        offset: number,
-        header: Id3v2FrameHeader,
-        version: number
-    ): RelativeVolumeFrame {
-        Guards.truthy(data, "data");
-        Guards.uint(offset, "offset");
-        Guards.truthy(header, "header");
-        Guards.byte(version, "version");
+    public static fromFields(identification?: string, channels?: ChannelData[]): RelativeVolumeFrame {
+        const frame = new RelativeVolumeFrame(new FrameHeader(FrameIdentifiers.RVA2));
+        frame._identification = identification ?? "";
+        if (!!channels) {
+            // Replace blank channel data with the provided channel data.
+            for (const channel of channels) {
+                if (!channel) {
+                    continue;
+                }
 
-        const frame = new RelativeVolumeFrame(header);
-        frame.setData(data, offset, false, version);
+                frame._channels[channel.channelType] = channel;
+            }
+        }
+
         return frame;
     }
 
@@ -233,16 +248,15 @@ export class RelativeVolumeFrame extends Frame {
 
     // #region Properties
 
-    /** @inheritDoc */
-    public get frameClassType(): FrameClassType { return FrameClassType.RelativeVolumeFrame; }
-
     /**
      * Gets the channels in the current instance that have a value
      */
-    public get channels(): ChannelData[] { return this._channels.filter((c) => c.isSet); }
+    // @TODO: Why the heck can't we just write to this.
+    public get channels(): ChannelData[] { return this._channels.filter((c) => c?.isSet); }
 
     /**
-     * Gets the identification used for the current instance
+     * Gets the identification used to identify the situation and/or device where this adjustment
+     * should apply.
      */
     public get identification(): string { return this._identification; }
 
@@ -252,22 +266,12 @@ export class RelativeVolumeFrame extends Frame {
 
     /** @inheritDoc */
     public clone(): Frame {
-        const frame = RelativeVolumeFrame.fromIdentification(this.identification);
-        for (let i = 0; i < 9; i++) {
-            frame._channels[i] = this._channels[i];
-        }
-        return frame;
+        return RelativeVolumeFrame.fromFields(this._identification, this._channels.map(c => c.clone()));
     }
 
-    /**
-     * Gets a specified volume adjustment frame from the list of relative volume frames
-     * @param frames List of frames to search
-     * @param identification Identification to match
-     * @returns Frame containing the matching user or `undefined` if a match was not found
-     */
-    public static find(frames: RelativeVolumeFrame[], identification: string): RelativeVolumeFrame {
+    public static filterFrames(frames: Frame[]): RelativeVolumeFrame[] {
         Guards.truthy(frames, "frame");
-        return frames.find((f) => f.identification === identification);
+        return ArrayUtils.ofType(frames, RelativeVolumeFrame);
     }
 
     /**
@@ -324,44 +328,16 @@ export class RelativeVolumeFrame extends Frame {
     // #region Protected/Private Methods
 
     /** @inheritDoc */
-    protected parseFields(data: ByteVector): void {
-        const identifierEndIndex = data.find(ByteVector.getTextDelimiter(StringType.Latin1));
-        if (identifierEndIndex < 0) {
-            return;
-        }
-
-        this._identification = data.subarray(0, identifierEndIndex).toString(StringType.Latin1);
-
-        let pos = identifierEndIndex + 1;
-        while (pos < data.length) {
-            const dataLength = 4 + Math.ceil(data.get(pos + 3) / 8);
-            const dataBytes = data.subarray(pos, dataLength);
-
-            // If we're at the end of the vector, we'll just end processing
-            if (dataBytes.length !== dataLength) {
-                break;
-            }
-
-            const channelData = ChannelData.fromData(dataBytes);
-            this._channels[channelData.channelType] = channelData;
-            pos += dataLength;
-        }
-    }
-
-    /** @inheritDoc */
     protected renderFields(): ByteVector {
-        const data = ByteVector.fromString(this.identification, StringType.Latin1);
-        data.addByteVector(ByteVector.getTextDelimiter(StringType.Latin1));
+        const channelVectors = this._channels
+            .filter(c => !!c && c.isSet)
+            .map(c => c.render());
 
-        for (let i = 0; i < 9; i++) {
-            if (!this._channels[i] || !this._channels[i].isSet) {
-                continue;
-            }
-
-            data.addByteVector(this._channels[i].render());
-        }
-
-        return data;
+        return ByteVector.concatenate(
+            ByteVector.fromString(this._identification, StringType.Latin1), // Identifier
+            ByteVector.getTextDelimiter(StringType.Latin1),                 // Delimiter
+            ... channelVectors                                              // Channel data
+        );
     }
 
     // #endregion

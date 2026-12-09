@@ -1,9 +1,10 @@
+import Frame from "./frame";
+import FrameHeader from "./frameHeader";
 import {ByteVector} from "../../byteVector";
-import {Frame, FrameClassType} from "./frame";
-import {Id3v2FrameFlags, Id3v2FrameHeader} from "./frameHeader";
+import {EventType, FrameFlags, Id3v2Version, TimestampFormat} from "../enums";
 import {FrameIdentifiers} from "../frameIdentifiers";
-import {Guards} from "../../utils";
-import {EventType, TimestampFormat} from "../utilTypes";
+import {ArrayUtils, Guards} from "../../utils";
+import {CorruptFileError} from "../../errors";
 
 /**
  * Class that represents an event for usage in a {@link EventTimeCodeFrame}.
@@ -75,7 +76,7 @@ export class EventTimeCode {
 }
 
 /**
- * Represents an ID3v2 event time code frame, which is used to store a timestamps for events within
+ * Represents an ID3v2 event time code frame, which is used to store timestamps for events within
  * a track.
  */
 export class EventTimeCodeFrame extends Frame {
@@ -84,52 +85,75 @@ export class EventTimeCodeFrame extends Frame {
 
     // #region Constructors
 
-    private constructor(header: Id3v2FrameHeader) {
+    private constructor(header: FrameHeader) {
         super(header);
     }
 
     /**
-     * Constructs and initializes a new instance without contents
+     * Constructs and initializes a new instance by parsing the fields from the field bytes.
+     * @param header Header of the frame
+     * @param fieldBytes Bytes that contain the fields of the frame
+     * @param _version Version that the frame was originally encoded
      */
-    public static fromEmpty(): EventTimeCodeFrame {
-        const frame = new EventTimeCodeFrame(new Id3v2FrameHeader(FrameIdentifiers.ETCO));
-        frame.flags = Id3v2FrameFlags.FileAlterPreservation;
+    public static fromFieldBytes(
+        header: FrameHeader,
+        fieldBytes: ByteVector,
+        _version: Id3v2Version
+    ): EventTimeCodeFrame {
+        Guards.truthy(header, "header");
+        Guards.truthy(fieldBytes, "fieldBytes");
+
+        if (fieldBytes.length < 1) {
+            throw new CorruptFileError("Event time code frame must contain at least 1 byte.");
+        }
+
+        // Time stamp format    $xx
+        // ---- Repeated for each key event --------------------------------
+        // Type of event   $xx
+        // Time stamp      $xx (xx ...)
+        // ---- Repeated for each key event --------------------------------
+
+        const frame = new EventTimeCodeFrame(header);
+
+        // Read time code format
+        frame._timestampFormat = fieldBytes.get(0);
+
+        // Read the events
+        let offset = 1;
+        const events: EventTimeCode[] = [];
+        while (offset < fieldBytes.length) {
+            // @TODO: Allow ignoring partial event codes
+
+            if (offset + 5 > fieldBytes.length) {
+                throw new CorruptFileError("Event time code frame does not contain enough bytes for event");
+            }
+
+            const eventType = fieldBytes.get(offset);
+            const timeStamp = fieldBytes.subarray(offset + 1, 4).toUint();
+
+            events.push(new EventTimeCode(eventType, timeStamp));
+            offset += 5;
+        }
+
+        frame._events = events;
+
         return frame;
     }
 
     /**
      * Constructs and initializes a timestamp format set
-     * @param timestampFormat Timestamp format for the event codes stored in this frame
+     * @param timestampFormat Optional, timestamp format for the event codes stored in this frame.
+     *     If omitted, defaults to {@link TimestampFormat.Unknown}.
+     * @param events Optional, list of events to store in the current frame. If omitted, defaults
+     *     to `[]`.
      */
-    public static fromTimestampFormat(timestampFormat: TimestampFormat): EventTimeCodeFrame {
-        const frame = new EventTimeCodeFrame(new Id3v2FrameHeader(FrameIdentifiers.ETCO));
-        frame.flags = Id3v2FrameFlags.FileAlterPreservation;
-        frame.timestampFormat = timestampFormat;
-        return frame;
-    }
+    public static fromFields(timestampFormat?: TimestampFormat, events?: EventTimeCode[]): EventTimeCodeFrame {
+        const frame = new EventTimeCodeFrame(new FrameHeader(FrameIdentifiers.ETCO));
+        frame.flags = FrameFlags.FileAlterPreservation; // @TODO: Should we be mucking around with flags like this?
 
-    /**
-     * Constructs and initializes a new instance by reading its raw data in a specified ID3v2
-     * version. This method allows for offset reading from the data byte vector.
-     * @param data Raw representation of the new frame
-     * @param offset What offset in `data` the frame actually begins. Must be positive,
-     *     safe integer
-     * @param header Header of the frame found at `data` in the data
-     * @param version ID3v2 version the frame was originally encoded with
-     */
-    public static fromOffsetRawData(
-        data: ByteVector,
-        offset: number,
-        header: Id3v2FrameHeader,
-        version: number
-    ): EventTimeCodeFrame {
-        Guards.truthy(data, "data");
-        Guards.uint(offset, "offset");
-        Guards.truthy(header, "header");
-        Guards.byte(version, "version");
+        frame._timestampFormat = timestampFormat ?? TimestampFormat.Unknown;
+        frame._events = events ?? [];
 
-        const frame = new EventTimeCodeFrame(header);
-        frame.setData(data, offset, false, version);
         return frame;
     }
 
@@ -137,14 +161,11 @@ export class EventTimeCodeFrame extends Frame {
 
     // #region Properties
 
-    /** @inheritDoc */
-    public get frameClassType(): FrameClassType { return FrameClassType.EventTimeCodeFrame; }
-
     /**
      * Gets the event this frame contains. Each {@link EventTimeCode} represents a single event at a
      * certain point in time.
      */
-    public get events(): EventTimeCode[] { return this._events || []; }
+    public get events(): EventTimeCode[] { return this._events ?? []; }
     /**
      * Sets the event this frame contains
      */
@@ -163,39 +184,26 @@ export class EventTimeCodeFrame extends Frame {
 
     // #region Methods
 
-    /** @inheritDoc */
-    public clone(): Frame {
-        const frame = new EventTimeCodeFrame(this.header);
-        frame.timestampFormat = this.timestampFormat;
-        frame.events = this.events.map((i) => i.clone());
-        return frame;
+    public static filterFrames(frames: Frame[]): EventTimeCodeFrame[] {
+        Guards.truthy(frames, "frames");
+        return ArrayUtils.ofType(frames, EventTimeCodeFrame);
     }
 
     /** @inheritDoc */
-    protected parseFields(data: ByteVector): void {
-        this._events = [];
-        this._timestampFormat = data.get(0);
+    public clone(): Frame {
+        const frame = new EventTimeCodeFrame(new FrameHeader(this.frameId, this.flags));
+        frame._events = this._events.map(i => i.clone());
+        frame._timestampFormat = this._timestampFormat;
 
-        for (let i = 1; i < data.length; i += 5) {
-            const eventType = data.get(i);
-
-            const timestampData = ByteVector.concatenate(
-                data.get(i + 1),
-                data.get(i + 2),
-                data.get(i + 3),
-                data.get(i + 4)
-            );
-            const timestamp = timestampData.toInt();
-
-            this._events.push(new EventTimeCode(eventType, timestamp));
-        }
+        return frame;
     }
 
     /** @inheritDoc */
     protected renderFields(): ByteVector {
         // Docs state event codes must be sorted chronologically
-        const events = this.events.sort((a, b) => a.time - b.time)
-            .map((e) => e.render());
+        const events = this.events
+            .sort((a, b) => a.time - b.time)
+            .map(e => e.render());
 
         return ByteVector.concatenate(
             this.timestampFormat,

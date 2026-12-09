@@ -1,107 +1,114 @@
-import {suite, test} from "@testdeck/mocha";
+import {params, suite, test} from "@testdeck/mocha";
 import {assert} from "chai";
 
+import Frame from "../../src/id3v2/frames/frame";
 import FrameConstructorTests from "./frameConstructorTests";
+import FrameHeader from "../../src/id3v2/frames/frameHeader";
 import PlayCountFrame from "../../src/id3v2/frames/playCountFrame";
 import PropertyTests from "../utilities/propertyTests";
+import UnknownFrame from "../../src/id3v2/frames/unknownFrame";
 import {ByteVector} from "../../src/byteVector";
-import {Frame, FrameClassType} from "../../src/id3v2/frames/frame";
-import {Id3v2FrameHeader} from "../../src/id3v2/frames/frameHeader";
+import {FrameFlags, Id3v2Version} from "../../src/id3v2/enums";
 import {FrameIdentifiers} from "../../src/id3v2/frameIdentifiers";
 import {Testers} from "../utilities/testers";
 
+const assertFrame = (frame: PlayCountFrame, p: bigint) => {
+    assert.isOk(frame);
+    assert.instanceOf<PlayCountFrame>(frame, PlayCountFrame);
+    assert.strictEqual(frame.frameId, FrameIdentifiers.PCNT);
+
+    assert.strictEqual(frame.playCount, p);
+}
+
 @suite class Id3v2_PlayCountFrame_ConstructorTests extends FrameConstructorTests {
-    public get fromOffsetRawData(): (d: ByteVector, o: number, h: Id3v2FrameHeader, v: number) => Frame {
-        return PlayCountFrame.fromOffsetRawData;
+    public get fromFieldBytes(): (h: FrameHeader, d: ByteVector, v: Id3v2Version) => Frame {
+        return PlayCountFrame.fromFieldBytes;
     }
 
-    @test
-    public fromEmpty() {
-        // Act
-        const frame = PlayCountFrame.fromEmpty();
-
-        // Assert
-        this.assertFrame(frame, BigInt(0));
-    }
-
-    @test
-    public fromOffsetRawData_fourBytePlayCount() {
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public fromFieldBytes_tooBig(version: Id3v2Version) {
         // Arrange
-        const header = new Id3v2FrameHeader(FrameIdentifiers.PCNT);
-        header.frameSize = 4;
-        const data = ByteVector.concatenate(
-            0x00, 0x00,
-            header.render(4),
-            ByteVector.fromUint(1234)
-        );
+        const fieldBytes = ByteVector.fromByteArray([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09]);
+        const header = new FrameHeader(FrameIdentifiers.PCNT, FrameFlags.None, fieldBytes.length);
+
+        // Act / Assert
+        assert.throws(() => PlayCountFrame.fromFieldBytes(header, fieldBytes, version));
+    }
+
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public fromFieldBytes_tooSmall(version: Id3v2Version) {
+        // Arrange
+        const fieldBytes = ByteVector.fromByteArray([0x01, 0x02, 0x03]);
+        const header = new FrameHeader(FrameIdentifiers.PCNT, FrameFlags.None, fieldBytes.length);
+
+        // Act / Assert
+        assert.throws(() => PlayCountFrame.fromFieldBytes(header, fieldBytes, version));
+    }
+
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public fromFieldBytes_fourBytePlayCount(version: Id3v2Version) {
+        // Arrange
+        const fieldBytes = ByteVector.fromUint(1234);
+        const header = new FrameHeader(FrameIdentifiers.PCNT, FrameFlags.None, fieldBytes.length);
 
         // Act
-        const frame = PlayCountFrame.fromOffsetRawData(data, 2, header, 4);
+        const frame = PlayCountFrame.fromFieldBytes(header, fieldBytes, version);
 
         // Assert
-        this.assertFrame(frame, BigInt(1234));
+        assertFrame(frame, BigInt(1234));
+    }
+
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public fromFieldBytes_sixBytePlayCount(version: Id3v2Version) {
+        // Arrange
+        const fieldBytes = ByteVector.fromByteArray([0x01, 0x02, 0x03, 0x04, 0x05, 0x06]);
+        const header = new FrameHeader(FrameIdentifiers.PCNT, FrameFlags.None, fieldBytes.length);
+
+        // Act
+        const frame = PlayCountFrame.fromFieldBytes(header, fieldBytes, version);
+
+        // Assert
+        assertFrame(frame, BigInt("1108152157446"));
+    }
+
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public fromFieldBytes_eightBytePlayCount(version: Id3v2Version) {
+        // Arrange
+        const fieldBytes = ByteVector.fromByteArray([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]);
+        const header = new FrameHeader(FrameIdentifiers.PCNT, FrameFlags.None, fieldBytes.length);
+
+        // Act
+        const frame = PlayCountFrame.fromFieldBytes(header, fieldBytes, version);
+
+        // Assert
+        assertFrame(frame, BigInt("72623859790382856"));
     }
 
     @test
-    public fromOffsetRawData_sixBytePlayCount() {
-        // Arrange
-        const header = new Id3v2FrameHeader(FrameIdentifiers.PCNT);
-        header.frameSize = 6;
-        const data = ByteVector.concatenate(
-            0x00, 0x00,
-            header.render(4),
-            0x00, 0x00, ByteVector.fromUint(1234)
-        );
-
+    public fromFields_noParams() {
         // Act
-        const frame = PlayCountFrame.fromOffsetRawData(data, 2, header, 4);
+        const frame = PlayCountFrame.fromFields();
 
         // Assert
-        this.assertFrame(frame, BigInt(1234));
+        assertFrame(frame, BigInt(0));
     }
-
     @test
-    public fromOffsetRawData_eightBytePlayCount() {
-        // Arrange
-        const header = new Id3v2FrameHeader(FrameIdentifiers.PCNT);
-        header.frameSize = 8;
-        const data = ByteVector.concatenate(
-            0x00, 0x00,
-            header.render(4),
-            ByteVector.fromUlong(BigInt("4294967296"))
-        );
-
+    public fromFields_withPlayCount() {
         // Act
-        const frame = PlayCountFrame.fromOffsetRawData(data, 2, header, 4);
+        const frame = PlayCountFrame.fromFields(BigInt(12345));
 
         // Assert
-        this.assertFrame(frame, BigInt("4294967296"));
-    }
-
-    @test
-    public fromOffsetRawData_twoBytePlayCount() {
-        // Arrange
-        const header = new Id3v2FrameHeader(FrameIdentifiers.PCNT);
-        header.frameSize = 8;
-        const data = ByteVector.concatenate(
-            0x00, 0x00,
-            header.render(4),
-            ByteVector.fromUlong(BigInt("4294967296"))
-        );
-
-        // Act
-        const frame = PlayCountFrame.fromOffsetRawData(data, 2, header, 4);
-
-        // Assert
-        this.assertFrame(frame, BigInt("4294967296"));
-    }
-
-    private assertFrame(frame: PlayCountFrame, p: bigint) {
-        assert.isOk(frame);
-        assert.strictEqual(frame.frameClassType, FrameClassType.PlayCountFrame);
-        assert.strictEqual(frame.frameId, FrameIdentifiers.PCNT);
-
-        assert.strictEqual(frame.playCount, p);
+        assertFrame(frame, BigInt(12345));
     }
 }
 
@@ -109,7 +116,7 @@ import {Testers} from "../utilities/testers";
     @test
     public playCount() {
         // Arrange
-        const frame = PlayCountFrame.fromEmpty();
+        const frame = PlayCountFrame.fromFields();
         const set = (v: bigint) => { frame.playCount = v; };
         const get = () => frame.playCount;
 
@@ -125,74 +132,150 @@ import {Testers} from "../utilities/testers";
     @test
     public clone() {
         // Arrange
-        const frame = PlayCountFrame.fromEmpty();
-        frame.playCount = BigInt(123);
+        const frame = PlayCountFrame.fromFields(BigInt(123));
 
         // Act
         const output = <PlayCountFrame> frame.clone();
 
         // Assert
-        assert.isOk(output);
-        assert.strictEqual(output.frameClassType, FrameClassType.PlayCountFrame);
-        assert.strictEqual(output.frameId, FrameIdentifiers.PCNT);
-
-        assert.strictEqual(output.playCount, frame.playCount);
+        assertFrame(output, frame.playCount);
     }
 
     @test
-    public render_intPlayCount() {
-        // Arrange
-        const header = new Id3v2FrameHeader(FrameIdentifiers.PCNT);
-        header.frameSize = 4;
-        const data = ByteVector.concatenate(
-            header.render(4),
-            ByteVector.fromUint(1234)
-        );
-        const frame = PlayCountFrame.fromOffsetRawData(data, 0, header, 4);
-
-        // Act
-        const output = frame.render(4);
-
-        // Assert
-        assert.isOk(output);
-        Testers.bvEqual(output, data);
+    public filterFrames_falsyFrames() {
+        // Act/Assert
+        Testers.testTruthy((v: PlayCountFrame[]) => { PlayCountFrame.filterFrames(v); });
     }
 
     @test
-    public render_sixBytePlayCount() {
+    public filterFrames_noFrames() {
         // Arrange
-        const header = new Id3v2FrameHeader(FrameIdentifiers.PCNT);
-        header.frameSize = 6;
-        const data = ByteVector.concatenate(
-            header.render(4),
-            0x12, 0x34, 0x45, 0x56, 0x78, 0x90
-        );
-        const frame = PlayCountFrame.fromOffsetRawData(data, 0, header, 4);
+        const frames: Frame[] = [];
 
         // Act
-        const output = frame.render(4);
+        const output = PlayCountFrame.filterFrames(frames);
 
         // Assert
-        assert.isOk(output);
-        Testers.bvEqual(output, data);
+        assert.isArray(output);
+        assert.isEmpty(output);
     }
 
     @test
-    public render_longBytePlayCount() {
+    public filterFrames_noMatch() {
         // Arrange
-        const header = new Id3v2FrameHeader(FrameIdentifiers.PCNT);
-        header.frameSize = 8;
-        const data = ByteVector.concatenate(
-            header.render(4),
-            0x12, 0x34, 0x45, 0x56, 0x78, 0x90, 0xAB, 0xCD
-        );
-        const frame = PlayCountFrame.fromOffsetRawData(data, 0, header, 4);
+        const frame1 = UnknownFrame.fromFields(FrameIdentifiers.RVRB);
+        const frame2 = UnknownFrame.fromFields(FrameIdentifiers.RVRB);
+        const frames = [frame1, frame2];
 
         // Act
-        const output = frame.render(4);
+        const result = PlayCountFrame.filterFrames(frames);
+
+        // Assert
+        assert.isArray(result);
+        assert.isEmpty(result);
+    }
+
+    @test
+    public filterFrames_singleMatch() {
+        // Arrange
+        const frame1 = UnknownFrame.fromFields(FrameIdentifiers.RVRB);
+        const frame2 = PlayCountFrame.fromFields();
+        const frames = [frame1, frame2];
+
+        // Act
+        const result = PlayCountFrame.filterFrames(frames);
+
+        // Assert
+        assert.isArray(result);
+        assert.deepEqual(result, [frame2]);
+    }
+
+    @test
+    public filterFrames_multipleMatches() {
+        // Arrange
+        const frame1 = UnknownFrame.fromFields(FrameIdentifiers.RVRB);
+        const frame2 = PlayCountFrame.fromFields();
+        const frame3 = PlayCountFrame.fromFields();
+
+        const frames = [frame1, frame2, frame3];
+
+        // Act
+        const result = PlayCountFrame.filterFrames(frames);
+
+        // Assert
+        assert.isArray(result);
+        assert.deepEqual(result, [frame2, frame3]);
+    }
+
+    @test
+    public filterFrames_allMatches() {
+        // Arrange
+        const frame1 = PlayCountFrame.fromFields();
+        const frame2 = PlayCountFrame.fromFields();
+        const frames = [frame1, frame2];
+
+        // Act
+        const result = PlayCountFrame.filterFrames(frames);
+
+        // Assert
+        assert.isArray(result);
+        assert.deepEqual(result, [frame1, frame2]);
+    }
+
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public render_fourBytePlayCount(version: Id3v2Version) {
+        // Arrange
+        const frame = PlayCountFrame.fromFields(BigInt(1234));
+
+        // Act
+        const output = frame.render(version);
 
         // Assert
         assert.isOk(output);
-        Testers.bvEqual(output, data);
+
+        const fieldBytes = ByteVector.fromUint(1234);
+        const header = new FrameHeader(FrameIdentifiers.PCNT, FrameFlags.None, fieldBytes.length);
+        const expected = ByteVector.concatenate(header.render(version), fieldBytes);
+        Testers.bvEqual(output, expected);
+    }
+
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public render_sixBytePlayCount(version: Id3v2Version) {
+        // Arrange
+        const frame = PlayCountFrame.fromFields(BigInt("1108152157446"));
+
+        // Act
+        const output = frame.render(version);
+
+        // Assert
+        assert.isOk(output);
+
+        const fieldBytes = ByteVector.fromByteArray([0x01, 0x02, 0x03, 0x04, 0x05, 0x06]);
+        const header = new FrameHeader(FrameIdentifiers.PCNT, FrameFlags.None, fieldBytes.length);
+        const expected = ByteVector.concatenate(header.render(version), fieldBytes);
+        Testers.bvEqual(output, expected);
+    }
+
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public render_eightBytePlayCount(version: Id3v2Version) {
+        // Arrange
+        const frame = PlayCountFrame.fromFields(BigInt("72623859790382856"));
+
+        // Act
+        const output = frame.render(version);
+
+        // Assert
+        assert.isOk(output);
+
+        const fieldBytes = ByteVector.fromByteArray([0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08]);
+        const header = new FrameHeader(FrameIdentifiers.PCNT, FrameFlags.None, fieldBytes.length);
+        const expected = ByteVector.concatenate(header.render(version), fieldBytes);
+        Testers.bvEqual(output, expected);
     }
 }

@@ -1,92 +1,126 @@
-import {suite, test} from "@testdeck/mocha";
+import {params, suite, test} from "@testdeck/mocha";
 import {assert} from "chai";
 
+import Frame from "../../src/id3v2/frames/frame";
 import FrameConstructorTests from "./frameConstructorTests";
+import FrameHeader from "../../src/id3v2/frames/frameHeader";
 import PropertyTests from "../utilities/propertyTests";
 import PrivateFrame from "../../src/id3v2/frames/privateFrame";
+import UnknownFrame from "../../src/id3v2/frames/unknownFrame";
 import {ByteVector, StringType} from "../../src/byteVector";
-import {Frame, FrameClassType} from "../../src/id3v2/frames/frame";
-import {Id3v2FrameHeader} from "../../src/id3v2/frames/frameHeader";
+import {FrameFlags, Id3v2Version} from "../../src/id3v2/enums";
 import {FrameIdentifiers} from "../../src/id3v2/frameIdentifiers";
 import {Testers} from "../utilities/testers";
 
+const assertFrame = (frame: PrivateFrame, o: string, d: ByteVector) => {
+    assert.isOk(frame);
+    assert.instanceOf<PrivateFrame>(frame, PrivateFrame);
+    assert.strictEqual(frame.frameId, FrameIdentifiers.PRIV);
+
+    assert.strictEqual(frame.owner, o);
+    Testers.bvEqual(frame.privateData, d);
+}
+
 @suite class Id3v2_PrivateFrame_ConstructorTests extends FrameConstructorTests {
-    public get fromOffsetRawData(): (d: ByteVector, o: number, h: Id3v2FrameHeader, v: number) => Frame {
-        return PrivateFrame.fromOffsetRawData;
+    public get fromFieldBytes(): (h: FrameHeader, d: ByteVector, v: Id3v2Version) => Frame {
+        return PrivateFrame.fromFieldBytes;
     }
 
     @test
-    public fromOwner() {
-        // Act
-        const frame = PrivateFrame.fromOwner("foo");
-
-        // Assert
-        Id3v2_PrivateFrame_ConstructorTests.assertFrame(frame, "foo", ByteVector.empty());
-    }
-
-    @test
-    public fromOffsetRawData_tooFewBytes() {
+    public fromFieldBytes_tooFewBytes_throws() {
         // Arrange
-        const header = new Id3v2FrameHeader(FrameIdentifiers.PRIV);
-        header.frameSize = 0;
-        const data = ByteVector.concatenate(
-            0x00, 0x00,
-            header.render(4)
-        );
+        const fieldBytes = ByteVector.empty();
+        const header = new FrameHeader(FrameIdentifiers.PRIV, FrameFlags.None, fieldBytes.length);
 
         // Act / Assert
-        assert.throws(() => { PrivateFrame.fromOffsetRawData(data, 2, header, 4); });
+        assert.throws(() => { PrivateFrame.fromFieldBytes(header, fieldBytes, Id3v2Version.V24); });
+    }
+
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public fromFieldBytes_ownerOnly(version: Id3v2Version) {
+        // Arrange
+        const fieldBytes = ByteVector.concatenate(
+            ByteVector.fromString("fux", StringType.Latin1), // Owner
+            0x00                                             // Separator
+        );
+        const header = new FrameHeader(FrameIdentifiers.PRIV, FrameFlags.None, fieldBytes.length);
+
+        // Act
+        const frame = PrivateFrame.fromFieldBytes(header, fieldBytes, version);
+
+        // Assert
+        assertFrame(frame, "fux", ByteVector.empty());
+    }
+
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public fromFieldBytes_dataOnly(version: Id3v2Version) {
+        // Arrange
+        const dataBytes = ByteVector.concatenate(0x01, 0x02, 0x03, 0x04);
+        const fieldBytes = ByteVector.concatenate(
+            0x00,      // Separator
+            dataBytes  // Data
+        );
+        const header = new FrameHeader(FrameIdentifiers.PRIV, FrameFlags.None, fieldBytes.length);
+
+        // Act
+        const frame = PrivateFrame.fromFieldBytes(header, fieldBytes, version);
+
+        // Assert
+        assertFrame(frame, "", dataBytes);
+    }
+
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public fromFieldBytes_ownerAndData(version: Id3v2Version) {
+        // Arrange
+        const dataBytes = ByteVector.concatenate(0x01, 0x02, 0x03, 0x04);
+        const fieldBytes = ByteVector.concatenate(
+            ByteVector.fromString("foo", StringType.Latin1), // Owner
+            0x00,                                            // Separator
+            dataBytes                                        // Data
+        );
+        const header = new FrameHeader(FrameIdentifiers.PRIV, FrameFlags.None, fieldBytes.length);
+
+        // Act
+        const frame = PrivateFrame.fromFieldBytes(header, fieldBytes, version);
+
+        // Assert
+        assertFrame(frame, "foo", dataBytes);
     }
 
     @test
-    public fromOffsetRawData_owner() {
-        // Arrange
-        const header = new Id3v2FrameHeader(FrameIdentifiers.PRIV);
-        header.frameSize = 4;
-        const data = ByteVector.concatenate(
-            0x00, 0x00,
-            header.render(4),
-            ByteVector.fromString("fux", StringType.Latin1)
-        );
-
+    public fromFields_noParams() {
         // Act
-        const frame = PrivateFrame.fromOffsetRawData(data, 2, header, 4);
+        const frame = PrivateFrame.fromFields();
 
         // Assert
-        Id3v2_PrivateFrame_ConstructorTests.assertFrame(frame, "fux", ByteVector.empty());
+        assertFrame(frame, "", ByteVector.empty());
     }
 
     @test
-    public fromOffsetRawData_ownerAndData() {
-        // Arrange
-        const header = new Id3v2FrameHeader(FrameIdentifiers.PRIV);
-        header.frameSize = 8;
-        const data = ByteVector.concatenate(
-            0x00, 0x00,
-            header.render(4),
-            ByteVector.fromString("fux", StringType.Latin1),
-            ByteVector.getTextDelimiter(StringType.Latin1),
-            0x01, 0x02, 0x03, 0x04
-        );
-
+    public fromFields_withOwner() {
         // Act
-        const frame = PrivateFrame.fromOffsetRawData(data, 2, header, 4);
+        const frame = PrivateFrame.fromFields("foo");
 
         // Assert
-        Id3v2_PrivateFrame_ConstructorTests.assertFrame(
-            frame,
-            "fux",
-            ByteVector.fromByteArray(new Uint8Array([0x01, 0x02, 0x03, 0x04]))
-        );
+        assertFrame(frame, "foo", ByteVector.empty());
     }
 
-    private static assertFrame(frame: PrivateFrame, o: string, d: ByteVector) {
-        assert.isOk(frame);
-        assert.strictEqual(frame.frameClassType, FrameClassType.PrivateFrame);
-        assert.strictEqual(frame.frameId, FrameIdentifiers.PRIV);
+    @test
+    public fromFields_withOwnerData() {
+        // Arrange
+        const bytes = ByteVector.fromUint(123);
 
-        assert.strictEqual(frame.owner, o);
-        Testers.bvEqual(frame.privateData, d);
+        // Act
+        const frame = PrivateFrame.fromFields("foo", bytes);
+
+        // Assert
+        assertFrame(frame, "foo", bytes);
     }
 }
 
@@ -94,7 +128,7 @@ import {Testers} from "../utilities/testers";
     @test
     public privateData() {
         // Arrange
-        const frame = PrivateFrame.fromOwner("fux");
+        const frame = PrivateFrame.fromFields();
 
         // Act / Assert
         PropertyTests.propertyRoundTrip(
@@ -107,101 +141,168 @@ import {Testers} from "../utilities/testers";
 
 @suite class Id3v2_PrivateFrame_MethodTests {
     @test
-    public find_noFrames() {
-        // Arrange
-        const frames: PrivateFrame[] = [];
-
-        // Act
-        const output = PrivateFrame.find(frames, "fux");
-
-        // Assert
-        assert.isUndefined(output);
-    }
-
-    @test
-    public find_noMatch() {
-        // Arrange
-        const frames = [
-            PrivateFrame.fromOwner("fux")
-        ];
-
-        // Act
-        const output = PrivateFrame.find(frames, "bux");
-
-        // Assert
-        assert.isUndefined(output);
-    }
-
-    @test
-    public find_match() {
-        // Arrange
-        const frames = [
-            PrivateFrame.fromOwner("fux"),
-            PrivateFrame.fromOwner("bux")
-        ];
-
-        // Act
-        const output = PrivateFrame.find(frames, "bux");
-
-        // Assert
-        assert.strictEqual(output, frames[1]);
-    }
-
-    @test
     public clone() {
         // Arrange
-        const frame = PrivateFrame.fromOwner("fux");
+        const frame = PrivateFrame.fromFields("fux", ByteVector.fromUint(1234));
 
         // Act
-        const output = <PrivateFrame> frame.clone();
+        const output = <PrivateFrame>frame.clone();
 
         // Assert
-        assert.isOk(output);
-        assert.notEqual(frame, output);
-
-        assert.strictEqual(output.frameClassType, FrameClassType.PrivateFrame);
-        assert.strictEqual(output.frameId, FrameIdentifiers.PRIV);
-
-        assert.strictEqual(output.owner, frame.owner);
-        assert.notEqual(output.privateData, frame.privateData);
-        Testers.bvEqual(output.privateData, frame.privateData);
+        assertFrame(output, frame.owner, frame.privateData);
     }
 
     @test
-    public render_v4() {
+    public filterFrames_falsyFrames() {
+        // Act/Assert
+        Testers.testTruthy((v: PrivateFrame[]) => { PrivateFrame.filterFrames(v); });
+    }
+
+    @test
+    public filterFrames_noFrames() {
         // Arrange
-        const header = new Id3v2FrameHeader(FrameIdentifiers.PRIV);
-        header.frameSize = 8;
-        const data = ByteVector.concatenate(
-            header.render(4),
-            ByteVector.fromString("fux", StringType.Latin1),
-            ByteVector.getTextDelimiter(StringType.Latin1),
-            0x01, 0x02, 0x03, 0x04
-        );
-        const frame = PrivateFrame.fromOffsetRawData(data, 0, header, 4);
+        const frames: Frame[] = [];
 
         // Act
-        const output = frame.render(4);
+        const output = PrivateFrame.filterFrames(frames);
 
         // Assert
-        assert.isOk(output);
-        Testers.bvEqual(output, data);
+        assert.isArray(output);
+        assert.isEmpty(output);
+    }
+
+    @test
+    public filterFrames_noMatch() {
+        // Arrange
+        const frame1 = UnknownFrame.fromFields(FrameIdentifiers.RVRB);
+        const frame2 = UnknownFrame.fromFields(FrameIdentifiers.RVRB);
+        const frames = [frame1, frame2];
+
+        // Act
+        const result = PrivateFrame.filterFrames(frames);
+
+        // Assert
+        assert.isArray(result);
+        assert.isEmpty(result);
+    }
+
+    @test
+    public filterFrames_singleMatch() {
+        // Arrange
+        const frame1 = UnknownFrame.fromFields(FrameIdentifiers.RVRB);
+        const frame2 = PrivateFrame.fromFields();
+        const frames = [frame1, frame2];
+
+        // Act
+        const result = PrivateFrame.filterFrames(frames);
+
+        // Assert
+        assert.isArray(result);
+        assert.deepEqual(result, [frame2]);
+    }
+
+    @test
+    public filterFrames_multipleMatches() {
+        // Arrange
+        const frame1 = UnknownFrame.fromFields(FrameIdentifiers.RVRB);
+        const frame2 = PrivateFrame.fromFields();
+        const frame3 = PrivateFrame.fromFields();
+
+        const frames = [frame1, frame2, frame3];
+
+        // Act
+        const result = PrivateFrame.filterFrames(frames);
+
+        // Assert
+        assert.isArray(result);
+        assert.deepEqual(result, [frame2, frame3]);
+    }
+
+    @test
+    public filterFrames_allMatches() {
+        // Arrange
+        const frame1 = PrivateFrame.fromFields();
+        const frame2 = PrivateFrame.fromFields();
+        const frames = [frame1, frame2];
+
+        // Act
+        const result = PrivateFrame.filterFrames(frames);
+
+        // Assert
+        assert.isArray(result);
+        assert.deepEqual(result, [frame1, frame2]);
     }
 
     @test
     public render_v2_throws() {
         // Arrange
-        const header = new Id3v2FrameHeader(FrameIdentifiers.PRIV);
-        header.frameSize = 9;
-        const data = ByteVector.concatenate(
-            header.render(4),
-            ByteVector.fromString("fux", StringType.Latin1),
-            ByteVector.getTextDelimiter(StringType.Latin1),
-            0x01, 0x02, 0x03, 0x04
-        );
-        const frame = PrivateFrame.fromOffsetRawData(data, 0, header, 4);
+        const frame = PrivateFrame.fromFields();
 
         // Act / Assert
-        assert.throws(() => frame.render(2));
+        assert.throws(() => frame.render(Id3v2Version.V22));
+    }
+
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public render_v34(version: Id3v2Version) {
+        // Arrange
+        const dataBytes = ByteVector.fromByteArray([0x01, 0x02, 0x03, 0x04]);
+        const fieldBytes = ByteVector.concatenate(
+            ByteVector.fromString("fux", StringType.Latin1), // Owner
+            0x00,                                            // Separator
+            dataBytes                                        // Data
+        );
+        const header = new FrameHeader(FrameIdentifiers.PRIV, FrameFlags.None, fieldBytes.length);
+        const frame = PrivateFrame.fromFieldBytes(header, fieldBytes, version);
+
+        // Act
+        const output = frame.render(version);
+
+        // Assert
+        assert.isOk(output);
+
+        const expected = ByteVector.concatenate(header.render(version), fieldBytes);
+        Testers.bvEqual(output, expected);
+    }
+
+    @test
+    public render_ownerOnly() {
+        // Arrange
+        const fieldBytes = ByteVector.concatenate(
+            ByteVector.fromString("fux", StringType.Latin1), // Owner
+            0x00                                             // Separator
+        );
+        const header = new FrameHeader(FrameIdentifiers.PRIV, FrameFlags.None, fieldBytes.length);
+        const frame = PrivateFrame.fromFieldBytes(header, fieldBytes, Id3v2Version.V24);
+
+        // Act
+        const output = frame.render(Id3v2Version.V24);
+
+        // Assert
+        assert.isOk(output);
+
+        const expected = ByteVector.concatenate(header.render(Id3v2Version.V24), fieldBytes);
+        Testers.bvEqual(output, expected);
+    }
+
+    @test
+    public render_dataOnly() {
+        // Arrange
+        const dataBytes = ByteVector.concatenate(0x01, 0x02, 0x03, 0x04);
+        const fieldBytes = ByteVector.concatenate(
+            0x00,      // Separator
+            dataBytes  // Data
+        );
+        const header = new FrameHeader(FrameIdentifiers.PRIV, FrameFlags.None, fieldBytes.length);
+        const frame = PrivateFrame.fromFieldBytes(header, fieldBytes, Id3v2Version.V24);
+
+        // Act
+        const output = frame.render(Id3v2Version.V24);
+
+        // Assert
+        assert.isOk(output);
+
+        const expected = ByteVector.concatenate(header.render(Id3v2Version.V24), fieldBytes);
+        Testers.bvEqual(output, expected);
     }
 }

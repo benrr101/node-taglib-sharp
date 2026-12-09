@@ -1,10 +1,11 @@
+import Frame from "./frame";
+import FrameHeader from "./frameHeader";
 import Id3v2Settings from "../id3v2Settings";
 import {ByteVector, StringType} from "../../byteVector";
 import {CorruptFileError} from "../../errors";
-import {Frame, FrameClassType} from "./frame";
-import {Id3v2FrameHeader} from "./frameHeader";
 import {FrameIdentifiers} from "../frameIdentifiers";
-import {Guards} from "../../utils";
+import {ArrayUtils, Guards} from "../../utils";
+import {Id3v2Version} from "../enums";
 
 export default class TermsOfUseFrame extends Frame {
     private _language: string;
@@ -13,57 +14,57 @@ export default class TermsOfUseFrame extends Frame {
 
     // #region Constructors
 
-    private constructor(header: Id3v2FrameHeader) {
+    private constructor(header: FrameHeader) {
         super(header);
     }
 
     /**
-     * Constructs and initializes a new instance with a specified language.
-     * @param language ISO-639-2 language code for the new frame
-     * @param textEncoding Optional, text encoding to use when rendering the new frame. If not
-     *     provided defaults to {@link Id3v2Settings.defaultEncoding}
+     * Constructs and initializes a new instance by parsing the fields from the field bytes.
+     * @param header Header of the frame
+     * @param fieldBytes Bytes that contain the fields of the frame
+     * @param _version ID3v2 version the frame was originally encoded with
      */
-    public static fromFields(
-        language: string,
-        textEncoding: StringType = Id3v2Settings.defaultEncoding
-    ): TermsOfUseFrame {
-        const f = new TermsOfUseFrame(new Id3v2FrameHeader(FrameIdentifiers.USER));
-        f.textEncoding = textEncoding;
-        f._language = language;
-        return f;
+    public static fromFieldBytes(header: FrameHeader, fieldBytes: ByteVector, _version: Id3v2Version): TermsOfUseFrame {
+        Guards.truthy(header, "header");
+        Guards.truthy(fieldBytes, "fieldBytes");
+
+        if (fieldBytes.length < 4) {
+            throw new CorruptFileError("Terms of use frame must contain at least 4 bytes.");
+        }
+
+        // Text encoding        $xx
+        // Language             $xx xx xx
+        // The actual text      <text string according to encoding>
+
+        const frame = new TermsOfUseFrame(header);
+
+        frame._textEncoding = fieldBytes.get(0);
+        frame._language = fieldBytes.subarray(1, 3).toString(StringType.Latin1);
+        frame._text = fieldBytes.subarray(4).toString(frame._textEncoding);
+
+        return frame;
     }
 
     /**
-     * Constructs and initializes a new instance by reading its raw data in a specified ID3v2
-     * version. This method allows for offset reading from the data byte vector.
-     * @param data Raw representation of the new frame
-     * @param offset What offset in `data` the frame actually begins. Must be positive,
-     *     safe integer
-     * @param header Header of the frame found at `data` in the data
-     * @param version ID3v2 version the frame was originally encoded with
+     * Constructs and initializes a new instance with a specified language.
+     * @param text Optional, text to store in the new frame. If omitted, defaults to `""`.
+     * @param language Optional, ISO-639-2 language code for the new frame. If omitted, defaults
+     *     to "XXX".
+     * @param textEncoding Optional, text encoding to use when rendering the new frame. If omitted,
+     *     defaults to {@link Id3v2Settings.defaultEncoding}
      */
-    public static fromOffsetRawData(
-        data: ByteVector,
-        offset: number,
-        header: Id3v2FrameHeader,
-        version: number
-    ): TermsOfUseFrame {
-        Guards.truthy(data, "data");
-        Guards.uint(offset, "offset");
-        Guards.truthy(header, "header");
-        Guards.byte(version, "version");
+    public static fromFields(text?: string, language?: string, textEncoding?: StringType): TermsOfUseFrame {
+        const f = new TermsOfUseFrame(new FrameHeader(FrameIdentifiers.USER));
+        f._language = language ?? "XXX"; // @TODO: Should this be "unk"?
+        f._text = text ?? "";
+        f._textEncoding = textEncoding ?? Id3v2Settings.defaultEncoding;
 
-        const frame = new TermsOfUseFrame(header);
-        frame.setData(data, offset, false, version);
-        return frame;
+        return f;
     }
 
     // #endregion
 
     // #region Properties
-
-    /** @inheritDoc */
-    public get frameClassType(): FrameClassType { return FrameClassType.TermsOfUseFrame; }
 
     /**
      * Gets the ISO-639-2 language code stored in the current instance.
@@ -104,45 +105,14 @@ export default class TermsOfUseFrame extends Frame {
 
     // #region Public Methods
 
-    /**
-     * Gets a specified terms of use frame from the list of frames
-     * @param frames List of frames to search
-     * @param language Optionally, the ISO-639-2 language code to match
-     * @returns A matching frame if found or `undefined` if a matching frame was not found
-     */
-    public static find(frames: TermsOfUseFrame[], language?: string): TermsOfUseFrame {
+    public static filterFrames(frames: Frame[]): TermsOfUseFrame[] {
         Guards.truthy(frames, "frames");
-        return frames.find((f) => !language || f.language === language);
-    }
-
-    /**
-     * Gets a specified terms of use frame from the list of frames, trying to match the language but
-     * accepting one with a different language if a match was not found.
-     * @param frames List of frames to search
-     * @param language ISO-639-2 language code to match
-     * @returns Frame containing the matching frame or `undefined` if a match was not found
-     */
-    public static findPreferred(frames: TermsOfUseFrame[], language: string): TermsOfUseFrame {
-        Guards.truthy(frames, "frames");
-
-        let bestFrame: TermsOfUseFrame;
-        for (const f of frames) {
-            if (f.language === language) {
-                return f;
-            }
-            if (!bestFrame) {
-                bestFrame = f;
-            }
-        }
-
-        return bestFrame;
+        return ArrayUtils.ofType(frames, TermsOfUseFrame);
     }
 
     /** @inheritDoc */
     public clone(): Frame {
-        const frame = TermsOfUseFrame.fromFields(this._language, this.textEncoding);
-        frame.text = this.text;
-        return frame;
+        return TermsOfUseFrame.fromFields(this._text, this._language, this._textEncoding);
     }
 
     /**
@@ -155,18 +125,7 @@ export default class TermsOfUseFrame extends Frame {
     // #region Protected Methods
 
     /** @inheritDoc */
-    protected parseFields(data: ByteVector): void {
-        if (data.length < 4) {
-            throw new CorruptFileError("Not enough bytes in field");
-        }
-
-        this.textEncoding = data.get(0);
-        this._language = data.subarray(1, 3).toString(StringType.Latin1);
-        this.text = data.subarray(4).toString(this.textEncoding);
-    }
-
-    /** @inheritDoc */
-    protected renderFields(version: number): ByteVector {
+    protected renderFields(version: Id3v2Version): ByteVector {
         const encoding = Frame.correctEncoding(this.textEncoding, version);
 
         return ByteVector.concatenate(

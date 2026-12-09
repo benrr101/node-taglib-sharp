@@ -1,11 +1,11 @@
+import Frame from "./frame";
+import FrameHeader from "./frameHeader";
 import Id3v2Settings from "../id3v2Settings";
 import {ByteVector, StringType} from "../../byteVector";
+import {Id3v2Version, SynchronizedTextType, TimestampFormat} from "../enums";
 import {CorruptFileError} from "../../errors";
-import {Frame, FrameClassType} from "./frame";
-import {Id3v2FrameHeader} from "./frameHeader";
 import {FrameIdentifiers} from "../frameIdentifiers";
-import {Guards} from "../../utils";
-import {SynchronizedTextType, TimestampFormat} from "../utilTypes";
+import {ArrayUtils, Guards} from "../../utils";
 
 /**
  * This structure contains a single entry in a {@link SynchronizedLyricsFrame} object.
@@ -75,69 +75,137 @@ export class SynchronizedText {
  */
 export class SynchronizedLyricsFrame extends Frame {
     private _description: string;
-    private _format: TimestampFormat = TimestampFormat.Unknown;
+    private _format: TimestampFormat;
     private _language: string;
-    private _text: SynchronizedText[] = [];
-    private _textEncoding: StringType = Id3v2Settings.defaultEncoding;
-    private _textType: SynchronizedTextType = SynchronizedTextType.Other;
+    private _text: SynchronizedText[];
+    private _textEncoding: StringType;
+    private _textType: SynchronizedTextType;
 
     // #region Constructors
 
-    private constructor(header: Id3v2FrameHeader) {
+    private constructor(header: FrameHeader) {
         super(header);
+    }
+
+    /**
+     * Constructs and initialized a new instance by parsing values from the field data.
+     * @param header Header of the frame
+     * @param fieldBytes Bytes that contain the body of the frame
+     * @param _version ID3v2 version the frame was originally encoded with
+     */
+    public static fromFieldBytes(
+        header: FrameHeader,
+        fieldBytes: ByteVector,
+        _version: Id3v2Version
+    ): SynchronizedLyricsFrame {
+        Guards.truthy(header, "header");
+        Guards.truthy(fieldBytes, "fieldBytes");
+
+        if (fieldBytes.length < 6) {
+            throw new CorruptFileError("Synchronized lyrics frame must contain at least 6 bytes.");
+        }
+
+        // Text encoding                                  $xx
+        // Language                                       $xx xx xx
+        // Time stamp format                              $xx
+        // Content type                                   $xx
+        // Content descriptor                             <text string according to encoding> $00 (00)
+        // ---- Repeated for each synchronized lyric -----------------------
+        // Terminated text to be synced (typically a syllable)
+        // Sync identifier (terminator to above string)   $00 (00)
+        // Time stamp                                     $xx (xx ...)
+        // ---- Repeated for each synchronized lyric -----------------------
+
+        const frame = new SynchronizedLyricsFrame(header);
+
+        // Read fixed length data
+        frame._textEncoding = fieldBytes.get(0);
+        frame._language = fieldBytes.subarray(1, 3).toString(StringType.Latin1);
+        frame._format = fieldBytes.get(4);
+        frame._textType = fieldBytes.get(5);
+
+        const delimiter = ByteVector.getTextDelimiter(frame._textEncoding);
+        const variableLengthBytes = fieldBytes.subarray(6);
+
+        // Read content descriptor
+        const descriptorEndLength = variableLengthBytes.find(delimiter);
+        if (descriptorEndLength < 0) {
+            throw new CorruptFileError("Synchronized lyrics frame must contain content descriptor terminator");
+        }
+        frame._description = variableLengthBytes.subarray(0, descriptorEndLength).toString(frame._textEncoding);
+
+        // Read the synchronized lyrics
+        let offset = descriptorEndLength + delimiter.length;
+        const lyrics: SynchronizedText[] = [];
+        while (offset < variableLengthBytes.length) {
+            // @TODO: Allow ignoring invalid lyrics
+
+            // Reset bytes so we are working with the next lyric at position 0
+            const workingBytes = variableLengthBytes.subarray(offset);
+
+            // Read lyrics
+            const lyricLength = workingBytes.find(delimiter);
+            if (lyricLength < 0) {
+                throw new CorruptFileError("Synchronized lyrics frame is missing delimiter for lyric.");
+            }
+
+            const lyric = workingBytes.subarray(0, lyricLength).toString(frame._textEncoding);
+
+            // Read time code
+            const timeStampBytes = workingBytes.subarray(lyricLength + delimiter.length, 4);
+            if (timeStampBytes.length < 4) {
+                throw new CorruptFileError(`Synchronized lyrics frame does not contain time code for lyric '${lyric}'`);
+            }
+
+            const timeStamp = timeStampBytes.toUint();
+
+            lyrics.push(new SynchronizedText(timeStamp, lyric));
+            offset += lyricLength + delimiter.length + 4;
+        }
+
+        frame._text = lyrics;
+
+        return frame;
     }
 
     /**
      * Constructs and initializes a new instance with a specified description, ISO-639-2 language
      * code, text type, and text encoding.
-     * @param description Description of the synchronized lyrics frame
-     * @param language ISO-639-2 language code of the new instance
-     * @param textType Type of the text to store in the new instance
-     * @param encoding Encoding to use when rendering text in this new instance
+     * @param description Optional, description of the synchronized lyrics frame. If omitted,
+     *     defaults to `""`
+     * @param synchronizedLyrics Optional, synchronized lyrics to store in the lyrics frame. If
+     *     omitted, defaults to an empty array.
+     * @param language Optional, ISO-639-2 language code of the new instance. If omitted, defaults
+     *     to "XXX".
+     * @param textType Optional, type of the text to store in the new instance. If omitted,
+     *     defaults to {@link SynchronizedTextType.Other}.
+     * @param encoding Optional, encoding to use when rendering text in this new instance. If
+     *     omitted, defaults to {@link Id3v2Settings.defaultEncoding}.
+     * @param timestampFormat Optional, format that the synchronized lyric timestamps are formatted
+     *     in. If omitted, defaults to {@link TimestampFormat.Unknown}.
      */
-    public static fromInfo(
-        description: string,
-        language: string,
-        textType: SynchronizedTextType,
-        encoding: StringType = Id3v2Settings.defaultEncoding
+    public static fromFields(
+        description?: string,
+        synchronizedLyrics?: SynchronizedText[],
+        language?: string,
+        textType?: SynchronizedTextType,
+        encoding?: StringType,
+        timestampFormat?: TimestampFormat
     ): SynchronizedLyricsFrame {
-        const frame = new SynchronizedLyricsFrame(new Id3v2FrameHeader(FrameIdentifiers.SYLT));
-        frame.textEncoding = encoding;
-        frame._language = language;
-        frame.description = description;
-        frame.textType = textType;
-        return frame;
-    }
+        const frame = new SynchronizedLyricsFrame(new FrameHeader(FrameIdentifiers.SYLT));
+        frame._description = description ?? "";
+        frame._format = timestampFormat ?? TimestampFormat.Unknown;
+        frame._language = language ?? "XXX"; // @TODO: Should this be `unk`?
+        frame._text = synchronizedLyrics ?? [];
+        frame._textEncoding = encoding ?? Id3v2Settings.defaultEncoding;
+        frame._textType = textType ?? SynchronizedTextType.Other;
 
-    /**
-     * Constructs and initializes a new instance by reading its raw data in a specified ID3v2
-     * format.
-     * @param data Raw representation of the new instance
-     * @param offset Offset into `data` where the frame begins. Must be unsigned, safe
-     *     integer
-     * @param header Header of the frame found at `offset` in `data`
-     * @param version ID3v2 version the frame was originally encoded with
-     */
-    public static fromOffsetRawData(
-        data: ByteVector,
-        offset: number,
-        header: Id3v2FrameHeader, version: number
-    ): SynchronizedLyricsFrame {
-        Guards.truthy(data, "data");
-        Guards.uint(offset, "offset");
-        Guards.truthy(header, "header");
-
-        const frame = new SynchronizedLyricsFrame(header);
-        frame.setData(data, offset, false, version);
         return frame;
     }
 
     // #endregion
 
     // #region Properties
-
-    /** @inheritDoc */
-    public get frameClassType(): FrameClassType { return FrameClassType.SynchronizedLyricsFrame; }
 
     /**
      * Gets the description of the current instance.
@@ -182,7 +250,7 @@ export class SynchronizedLyricsFrame extends Frame {
      * Sets the text contained in the current instance
      * @param value Text contained in the current instance
      */
-    public set text(value: SynchronizedText[]) { this._text = value || []; }
+    public set text(value: SynchronizedText[]) { this._text = value ?? []; }
 
     /**
      * Gets the text encoding to use when storing the current instance
@@ -211,151 +279,31 @@ export class SynchronizedLyricsFrame extends Frame {
 
     // #region Public Methods
 
-    /**
-     * Gets a specified lyrics frame from a list of synchronized lyrics frames
-     * @param frames List of frames to search
-     * @param description Description to match
-     * @param textType Text type to match
-     * @param language Optionally, ISO-639-2 language code to match
-     * @returns Frame containing the matching user, `undefined` if a match was not found
-     */
-    public static find(
-        frames: SynchronizedLyricsFrame[],
-        description: string,
-        textType: SynchronizedTextType,
-        language?: string
-    ): SynchronizedLyricsFrame {
+    public static filterFrames(frames: Frame[]): SynchronizedLyricsFrame[] {
         Guards.truthy(frames, "frames");
-        return frames.find((f) => {
-            if (f.description !== description) { return false; }
-            if (language && f.language !== language) { return false; }
-            // noinspection RedundantIfStatementJS
-            if (f.textType !== textType) { return false; }
-            return true;
-        });
-    }
-
-    /**
-     * Gets a synchronized lyrics frame from the specified list, trying to match the description and
-     * language but accepting an incomplete match.
-     * This method tries matching with the following order of precedence:
-     * * The first frame with a matching description, language, and type.
-     * * The first frame with a matching description and language.
-     * * The first frame with a matching language.
-     * * The first frame with a matching description.
-     * * The first frame with a matching type.
-     * * The first frame.
-     * @param frames List of frames to search for the best match
-     * @param description Description to match
-     * @param language ISO-639-2 language code to match
-     * @param textType Text type to match
-     * @returns The matching frame or `undefined` if a match was not found
-     */
-    public static findPreferred(
-        frames: SynchronizedLyricsFrame[],
-        description: string,
-        language: string,
-        textType: SynchronizedTextType
-    ): SynchronizedLyricsFrame {
-        Guards.truthy(frames, "frames");
-
-        let bestValue = -1;
-        let bestFrame: SynchronizedLyricsFrame;
-
-        for (const slFrame of frames) {
-            let value = 0;
-            if (slFrame.language === language) {
-                value += 4;
-            }
-            if (slFrame.description === description) {
-                value += 2;
-            }
-            if (slFrame.textType === textType) {
-                value += 1;
-            }
-            if (value === 7) {
-                return slFrame;
-            }
-
-            if (value <= bestValue) {
-                continue;
-            }
-            bestValue = value;
-            bestFrame = slFrame;
-        }
-
-        return bestFrame;
+        return ArrayUtils.ofType(frames, SynchronizedLyricsFrame);
     }
 
     /** @inheritDoc */
     public clone(): Frame {
-        const frame = SynchronizedLyricsFrame.fromInfo(
-            this.description,
+        return SynchronizedLyricsFrame.fromFields(
+            this._description,
+            this._text.map(i => i.clone()),
             this._language,
-            this.textType,
-            this.textEncoding
-        );
-        frame.format = this.format;
-        frame._text = this._text.map((i) => i.clone());
-        return frame;
+            this._textType,
+            this._textEncoding,
+            this._format);
     }
 
     // #endregion
 
     /** @inheritDoc */
-    protected parseFields(data: ByteVector): void {
-        if (data.length < 6) {
-            throw new CorruptFileError("Not enough bytes in field");
-        }
-
-        // Read the basic information of the frame
-        this.textEncoding = data.get(0);
-        this._language = data.subarray(1, 3).toString(StringType.Latin1);
-        this.format = data.get(4);
-        this.textType = data.get(5);
-
-        const delim = ByteVector.getTextDelimiter(this.textEncoding);
-
-        // Read the description of the frame
-        const descriptionEndIndex = data.offsetFind(delim, 6, delim.length);
-        if (descriptionEndIndex < 0) {
-            throw new CorruptFileError("Text delimiter expected");
-        }
-        const descriptionLength = descriptionEndIndex - 6;
-        this.description = data.subarray(6, descriptionLength).toString(this.textEncoding);
-
-        let offset = 6 + descriptionLength + delim.length;
-        const l: SynchronizedText[] = [];
-        while (offset + delim.length + 4 < data.length) {
-            // Determine length of lyrics
-            const lyricsLength = data.subarray(offset).find(delim, delim.length);
-            if (lyricsLength < 0) {
-                throw new CorruptFileError("Text delimiter for synchronized lyric not found");
-            }
-
-            // Read lyrics
-            const text = data.subarray(offset, lyricsLength).toString(this.textEncoding);
-
-            // Read time code
-            offset += lyricsLength + delim.length;
-            if (offset + 4 > data.length) {
-                // This handles malformed frames that don't have the timecode
-                break;
-            }
-
-            const time = data.subarray(offset, 4).toUint();
-            l.push(new SynchronizedText(time, text));
-
-            offset += 4;
-        }
-
-        this._text = l;
-    }
-
-    /** @inheritDoc */
-    protected renderFields(version: number): ByteVector {
+    protected renderFields(version: Id3v2Version): ByteVector {
         const encoding = SynchronizedLyricsFrame.correctEncoding(this.textEncoding, version);
-        const renderedText = this.text.map((t) => t.render(encoding));
+        const renderedText = this.text
+            .filter(t => !!t)
+            .sort((t1, t2) => t1.time - t2.time)
+            .map(t => t.render(encoding));
 
         return ByteVector.concatenate(
             encoding,

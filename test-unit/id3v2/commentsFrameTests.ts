@@ -1,213 +1,203 @@
-import {suite, test} from "@testdeck/mocha";
+import {params, suite, test} from "@testdeck/mocha";
 import {assert} from "chai";
 
 import CommentsFrame from "../../src/id3v2/frames/commentsFrame";
+import Frame from "../../src/id3v2/frames/frame";
 import FrameConstructorTests from "./frameConstructorTests";
+import FrameHeader from "../../src/id3v2/frames/frameHeader";
 import Id3v2Settings from "../../src/id3v2/id3v2Settings";
 import PropertyTests from "../utilities/propertyTests";
+import UnknownFrame from "../../src/id3v2/frames/unknownFrame";
 import {ByteVector, StringType} from "../../src/byteVector";
-import {Frame, FrameClassType} from "../../src/id3v2/frames/frame";
+import {FrameFlags, Id3v2Version} from "../../src/id3v2/enums";
 import {FrameIdentifiers} from "../../src/id3v2/frameIdentifiers";
-import {Id3v2FrameHeader} from "../../src/id3v2/frames/frameHeader";
 import {Testers} from "../utilities/testers";
 
-const getTestFrame = (): CommentsFrame => {
-    const header = new Id3v2FrameHeader(FrameIdentifiers.COMM);
-    header.frameSize = 11;
-    const data = ByteVector.concatenate(
-        header.render(4),
-        StringType.Latin1,
-        ByteVector.fromString("eng", StringType.Latin1),
-        ByteVector.fromString("foo", StringType.Latin1),
-        ByteVector.getTextDelimiter(StringType.Latin1),
-        ByteVector.fromString("bar", StringType.Latin1)
-    );
+const verifyFrame = (
+    frame: CommentsFrame,
+    expectedDesc: string,
+    expectedLang: string,
+    expectedEncoding: StringType,
+    expectedText: string
+) => {
+    assert.isOk(frame);
+    assert.instanceOf<CommentsFrame>(frame, CommentsFrame);
+    assert.strictEqual(frame.frameId, FrameIdentifiers.COMM);
 
-    return CommentsFrame.fromOffsetRawData(data, 0, header, 4);
+    assert.strictEqual(frame.description, expectedDesc);
+    assert.strictEqual(frame.language, expectedLang);
+    assert.strictEqual(frame.textEncoding, expectedEncoding);
+    assert.strictEqual(frame.text, expectedText);
 }
 
 @suite class Id3v2_CommentsFrame_ConstructorTests extends FrameConstructorTests {
-    public get fromOffsetRawData(): (d: ByteVector, o: number, h: Id3v2FrameHeader, v: number) => Frame {
-        return CommentsFrame.fromOffsetRawData;
+    public get fromFieldBytes(): (h: FrameHeader, fb: ByteVector, v: Id3v2Version) => Frame {
+        return CommentsFrame.fromFieldBytes;
     }
 
-    @test
-    public fromDescription_falsyDescription() {
-        // Act/Assert
-        Testers.testTruthy((v: string) => { CommentsFrame.fromDescription(v, undefined, undefined); });
-    }
-
-    @test
-    public fromDescription_withoutLanguage() {
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public fromFieldBytes_tooFewBytes_throws(version: Id3v2Version) {
         // Arrange
-        const description = "fux";
-
-        // Act
-        const frame = CommentsFrame.fromDescription(description);
-
-        // Assert
-        Id3v2_CommentsFrame_ConstructorTests.validateFrame(
-            frame,
-            description,
-            "XXX",
-            Id3v2Settings.defaultEncoding,
-            ""
-        );
-    }
-
-    @test
-    public fromDescription_withLanguageWithoutEncoding() {
-        // Arrange
-        const description = "fux";
-        const language = "bux";
-
-        // Act
-        const frame = CommentsFrame.fromDescription(description, language);
-
-        // Assert
-        Id3v2_CommentsFrame_ConstructorTests.validateFrame(
-            frame,
-            description,
-            language,
-            Id3v2Settings.defaultEncoding,
-            ""
-        );
-    }
-
-    @test
-    public fromDescription_withLanguageWithEncoding() {
-        // Arrange
-        const description = "fux";
-        const language = "bux";
-        const encoding = StringType.Latin1;
-
-        // Act
-        const frame = CommentsFrame.fromDescription(description, language, encoding);
-
-        // Assert
-        Id3v2_CommentsFrame_ConstructorTests.validateFrame(frame, description, language, encoding, "");
-    }
-
-    @test
-    public fromOffsetRawData_tooFewBytes_throws() {
-        // Arrange
-        const header = new Id3v2FrameHeader(FrameIdentifiers.COMM);
-        header.frameSize = 1;
-        const data = ByteVector.concatenate(
-            0x00, 0x00,
-            header.render(4),
-            StringType.Latin1
-        );
+        const fieldBytes = ByteVector.fromByte(StringType.Latin1);
+        const header = new FrameHeader(FrameIdentifiers.COMM, FrameFlags.None, fieldBytes.length);
 
         // Act/Assert
-        assert.throws(() => { CommentsFrame.fromOffsetRawData(data, 2, header, 4); });
+        assert.throws(() => { CommentsFrame.fromFieldBytes(header, fieldBytes, version); });
     }
 
-    @test
-    public fromOffsetRawData_noData_returnsEmptyFrame() {
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public fromFieldBytes_requiredBytesOnly(version: Id3v2Version) {
         // Arrange
-        const header = new Id3v2FrameHeader(FrameIdentifiers.COMM);
-        header.frameSize = 4;
-        const data = ByteVector.concatenate(
-            0x00, 0x00,
-            header.render(4),
-            StringType.Latin1,
-            ByteVector.fromString("eng", StringType.Latin1)
+        const fieldBytes = ByteVector.concatenate(
+            StringType.Latin1,                               // Encoding
+            ByteVector.fromString("eng", StringType.Latin1), // Language
         );
+        const header = new FrameHeader(FrameIdentifiers.COMM, FrameFlags.None, fieldBytes.length);
+
 
         // Act
-        const frame = CommentsFrame.fromOffsetRawData(data, 2, header, 4);
+        const frame = CommentsFrame.fromFieldBytes(header, fieldBytes, version);
 
         // Assert
-        Id3v2_CommentsFrame_ConstructorTests.validateFrame(frame, "", "eng", StringType.Latin1, "");
+        verifyFrame(frame, "", "eng", StringType.Latin1, "");
     }
 
-    @test
-    public fromOffsetRawData_oneData_returnsFrameWithoutDescription() {
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public fromFieldBytes_descriptionOnly(version: Id3v2Version) {
         // Arrange
-        const header = new Id3v2FrameHeader(FrameIdentifiers.COMM);
-        header.frameSize = 7;
-        const data = ByteVector.concatenate(
-            0x00, 0x00,
-            header.render(4),
-            StringType.Latin1,
-            ByteVector.fromString("eng", StringType.Latin1),
-            ByteVector.fromString("fux", StringType.Latin1)
+        const fieldBytes = ByteVector.concatenate(
+            StringType.Latin1,                               // Encoding
+            ByteVector.fromString("eng", StringType.Latin1), // Language
+            ByteVector.fromString("fux", StringType.Latin1)  // Description -> will be used as comments
         );
+        const header = new FrameHeader(FrameIdentifiers.COMM, FrameFlags.None, fieldBytes.length);
+
 
         // Act
-        const frame = CommentsFrame.fromOffsetRawData(data, 2, header, 4);
+        const frame = CommentsFrame.fromFieldBytes(header, fieldBytes, version);
 
         // Assert
-        Id3v2_CommentsFrame_ConstructorTests.validateFrame(frame, "", "eng", StringType.Latin1, "fux");
+        verifyFrame(frame, "", "eng", StringType.Latin1, "fux");
     }
 
-    @test
-    public fromOffsetRawData_twoData_returnsFrameWithDescriptionAndText() {
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public fromFieldBytes_commentsOnly(version: Id3v2Version) {
         // Arrange
-        const header = new Id3v2FrameHeader(FrameIdentifiers.COMM);
-        header.frameSize = 11;
-        const data = ByteVector.concatenate(
-            0x00, 0x00,
-            header.render(4),
-            StringType.Latin1,
-            ByteVector.fromString("eng", StringType.Latin1),
-            ByteVector.fromString("fux", StringType.Latin1),
-            ByteVector.getTextDelimiter(StringType.Latin1),
-            ByteVector.fromString("bux", StringType.Latin1)
+        const fieldBytes = ByteVector.concatenate(
+            StringType.Latin1,                               // Encoding
+            ByteVector.fromString("eng", StringType.Latin1), // Language
+            ByteVector.getTextDelimiter(StringType.Latin1),  // Delimiter
+            ByteVector.fromString("fux", StringType.Latin1)  // Comment
         );
+        const header = new FrameHeader(FrameIdentifiers.COMM, FrameFlags.None, fieldBytes.length);
+
 
         // Act
-        const frame = CommentsFrame.fromOffsetRawData(data, 2, header, 4);
+        const frame = CommentsFrame.fromFieldBytes(header, fieldBytes, version);
 
         // Assert
-        Id3v2_CommentsFrame_ConstructorTests.validateFrame(frame, "fux", "eng", StringType.Latin1, "bux");
+        verifyFrame(frame, "", "eng", StringType.Latin1, "fux");
+    }
+
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public fromFieldBytes_descriptionAndComments(version: Id3v2Version) {
+        // Arrange
+        const fieldBytes = ByteVector.concatenate(
+            StringType.Latin1,                               // Encoding
+            ByteVector.fromString("eng", StringType.Latin1), // Language
+            ByteVector.fromString("fux", StringType.Latin1), // Description
+            ByteVector.getTextDelimiter(StringType.Latin1),  // Delimiter
+            ByteVector.fromString("bux", StringType.Latin1)  // Comment
+        );
+        const header = new FrameHeader(FrameIdentifiers.COMM, FrameFlags.None, fieldBytes.length);
+
+        // Act
+        const frame = CommentsFrame.fromFieldBytes(header, fieldBytes, version);
+
+        // Assert
+        verifyFrame(frame, "fux", "eng", StringType.Latin1, "bux");
+    }
+
+    @params(StringType.Latin1, "single_byte_encoding")
+    @params(StringType.UTF16BE, "multi_byte_encoding")
+    public fromFieldBytes_encodingTest(encoding: StringType) {
+        // Arrange
+        const fieldBytes = ByteVector.concatenate(
+            encoding,                                        // Encoding
+            ByteVector.fromString("eng", StringType.Latin1), // Language
+            ByteVector.fromString("fux", encoding),          // Description
+            ByteVector.getTextDelimiter(encoding),           // Delimiter
+            ByteVector.fromString("bux", encoding)           // Comment
+        );
+        const header = new FrameHeader(FrameIdentifiers.COMM, FrameFlags.None, fieldBytes.length);
+
+        // Act
+        const frame = CommentsFrame.fromFieldBytes(header, fieldBytes, Id3v2Version.V24);
+
+        // Assert
+        verifyFrame(frame, "fux", "eng", encoding, "bux");
     }
 
     @test
-    public fromOffsetRawData_threeData_returnsFrameWithDescriptionAndText() {
-        const header = new Id3v2FrameHeader(FrameIdentifiers.COMM);
-        header.frameSize = 12;
-        const data = ByteVector.concatenate(
-            0x00, 0x00,
-            header.render(4),
-            StringType.Latin1,
-            ByteVector.fromString("eng", StringType.Latin1),
-            ByteVector.fromString("fux", StringType.Latin1),
-            ByteVector.getTextDelimiter(StringType.Latin1),
-            ByteVector.fromString("bux", StringType.Latin1),
-            ByteVector.getTextDelimiter(StringType.Latin1)
-        );
-
+    public fromFields_noParams() {
         // Act
-        const frame = CommentsFrame.fromOffsetRawData(data, 2, header, 4);
+        const frame = CommentsFrame.fromFields();
 
         // Assert
-        Id3v2_CommentsFrame_ConstructorTests.validateFrame(frame, "fux", "eng", StringType.Latin1, "bux");
+        verifyFrame(frame, "", "XXX", Id3v2Settings.defaultEncoding, "");
     }
 
-    private static validateFrame(
-        frame: CommentsFrame,
-        expectedDesc: string,
-        expectedLang: string,
-        expectedEncoding: StringType,
-        expectedText: string
-    ) {
-        assert.isOk(frame);
-        assert.equal(frame.frameClassType, FrameClassType.CommentsFrame);
-        assert.strictEqual(frame.frameId, FrameIdentifiers.COMM);
+    @test
+    public fromFields_withDescription() {
+        // Act
+        const frame = CommentsFrame.fromFields("foo");
 
-        assert.strictEqual(frame.description, expectedDesc);
-        assert.strictEqual(frame.language, expectedLang);
-        assert.strictEqual(frame.textEncoding, expectedEncoding);
-        assert.strictEqual(frame.text, expectedText);
+        // Assert
+        verifyFrame(frame, "foo", "XXX", Id3v2Settings.defaultEncoding, "");
+    }
+
+    @test
+    public fromFields_withDescriptionText() {
+        // Act
+        const frame = CommentsFrame.fromFields("foo", "bar");
+
+        // Assert
+        verifyFrame(frame, "foo", "XXX", Id3v2Settings.defaultEncoding, "bar");
+    }
+
+    @test
+    public fromFields_withDescriptionTextLanguage() {
+        // Act
+        const frame = CommentsFrame.fromFields("foo", "bar", "baz");
+
+        // Assert
+        verifyFrame(frame, "foo", "baz", Id3v2Settings.defaultEncoding, "bar");
+    }
+
+    @test
+    public fromFields_withDescriptionTextLanguageEncoding() {
+        // Act
+        const frame = CommentsFrame.fromFields("foo", "bar", "baz", StringType.Hex);
+
+        // Assert
+        verifyFrame(frame, "foo", "baz", StringType.Hex, "bar");
     }
 }
 
 @suite class Id3v2_CommentsFrame_PropertyTests {
     @test
     public description() {
-        const frame = getTestFrame();
+        const frame = CommentsFrame.fromFields("bar", "foo", "eng", StringType.Latin1);
 
         const set = (v: string) => { frame.description = v; };
         const get = () => frame.description;
@@ -218,7 +208,7 @@ const getTestFrame = (): CommentsFrame => {
 
     @test
     public language() {
-        const frame = getTestFrame();
+        const frame = CommentsFrame.fromFields("bar", "foo", "eng", StringType.Latin1);
 
         const set = (v: string) => { frame.language = v; };
         const get = () => frame.language;
@@ -231,7 +221,7 @@ const getTestFrame = (): CommentsFrame => {
 
     @test
     public text() {
-        const frame = getTestFrame();
+        const frame = CommentsFrame.fromFields("bar", "foo", "eng", StringType.Latin1);
 
         const set = (v: string) => { frame.text = v; };
         const get = () => frame.text;
@@ -242,91 +232,28 @@ const getTestFrame = (): CommentsFrame => {
 
     @test
     public textEncoding() {
-        const frame = getTestFrame();
+        const frame = CommentsFrame.fromFields("bar", "foo", "eng", StringType.Latin1);
 
-        PropertyTests.propertyRoundTrip(
-            (v) => { frame.textEncoding = v; },
-            () => frame.textEncoding,
-            StringType.UTF16
-        );
+        const set = (v: StringType) => { frame.textEncoding = v; };
+        const get = () => frame.textEncoding;
+        PropertyTests.propertyRoundTrip(set, get, StringType.UTF16);
     }
 }
 
 @suite class Id3v2_CommentsFrame_MethodTests {
     @test
-    public find_falsyFrames() {
+    public filterFrames_falsyFrames() {
         // Act/Assert
-        Testers.testTruthy((v: CommentsFrame[]) => { CommentsFrame.find(v, "fux"); });
+        Testers.testTruthy((v: CommentsFrame[]) => { CommentsFrame.filterFrames(v); });
     }
 
     @test
-    public find_frameDoesNotExist() {
+    public filterFrames_noFrames() {
         // Arrange
-        const frames = [
-            CommentsFrame.fromDescription("fux", "jpn"),    // nothing matches
-            CommentsFrame.fromDescription("bux", "jpn"),    // desc matches, not language
-            CommentsFrame.fromDescription("qux", "eng")     // language matches, not desc
-        ];
+        const frames: Frame[] = [];
 
         // Act
-        const output = CommentsFrame.find(frames, "bux", "eng");
-
-        // Assert
-        assert.isUndefined(output);
-    }
-
-    @test
-    public find_frameExistsWithoutLanguage() {
-        // Arrange
-        const frames = [
-            CommentsFrame.fromDescription("fux", "jpn"),    // nothing matches
-            CommentsFrame.fromDescription("bux", "jpn"),    // desc matches, not language
-            CommentsFrame.fromDescription("qux", "jpn")     // desc does not match
-        ];
-
-        // Act
-        const output = CommentsFrame.find(frames, "bux");
-
-        // Assert
-        assert.isOk(output);
-        assert.strictEqual(output, frames[1]);
-    }
-
-    @test
-    public find_frameExistsWithLanguage() {
-        // Arrange
-        const frames = [
-            CommentsFrame.fromDescription("fux", "jpn"),    // nothing matches
-            CommentsFrame.fromDescription("bux", "jpn"),    // desc matches, not language
-            CommentsFrame.fromDescription("qux", "eng"),    // language matches, not desc
-            CommentsFrame.fromDescription("bux", "eng")     // everything matches
-        ];
-
-        // Act
-        const output = CommentsFrame.find(frames, "bux", "eng");
-
-        // Assert
-        assert.isOk(output);
-        assert.strictEqual(output, frames[3]);
-    }
-
-    @test
-    public findAll_falsyFrames() {
-        // Act/Assert
-        Testers.testTruthy((v: CommentsFrame[]) => { CommentsFrame.findAll(v, "fux"); });
-    }
-
-    @test
-    public findAll_frameDoesNotExist() {
-        // Arrange
-        const frames = [
-            CommentsFrame.fromDescription("fux", "jpn"),
-            CommentsFrame.fromDescription("bux", "jpn"),
-            CommentsFrame.fromDescription("qux", "eng")
-        ];
-
-        // Act
-        const output = CommentsFrame.findAll(frames, "fux", "eng");
+        const output = CommentsFrame.filterFrames(frames);
 
         // Assert
         assert.isArray(output);
@@ -334,160 +261,173 @@ const getTestFrame = (): CommentsFrame => {
     }
 
     @test
-    public findAll_frameExistsWithoutLanguage() {
+    public filterFrames_noMatch() {
         // Arrange
-        const frames = [
-            CommentsFrame.fromDescription("fux", "jpn"),
-            CommentsFrame.fromDescription("bux", "jpn"),
-            CommentsFrame.fromDescription("bux", "eng"),
-            CommentsFrame.fromDescription("qux", "eng")
-        ];
+        const frame1 = UnknownFrame.fromFields(FrameIdentifiers.RVRB);
+        const frame2 = UnknownFrame.fromFields(FrameIdentifiers.RVRB);
+        const frames = [frame1, frame2];
 
         // Act
-        const output = CommentsFrame.findAll(frames, "bux");
+        const result = CommentsFrame.filterFrames(frames);
 
         // Assert
-        assert.isArray(output);
-        assert.sameMembers(output, [frames[1], frames[2]]);
+        assert.isArray(result);
+        assert.isEmpty(result);
     }
 
     @test
-    public findAll_frameExistsWithLanguage() {
+    public filterFrames_singleMatch() {
         // Arrange
-        const frames = [
-            CommentsFrame.fromDescription("fux", "jpn"),
-            CommentsFrame.fromDescription("bux", "jpn"),
-            CommentsFrame.fromDescription("bux", "eng"),
-            CommentsFrame.fromDescription("qux", "eng")
-        ];
+        const frame1 = UnknownFrame.fromFields(FrameIdentifiers.RVRB);
+        const frame2 = CommentsFrame.fromFields("foo");
+        const frames = [frame1, frame2];
 
         // Act
-        const output = CommentsFrame.findAll(frames, "bux", "eng");
+        const result = CommentsFrame.filterFrames(frames);
 
         // Assert
-        assert.isArray(output);
-        assert.sameMembers(output, [frames[2]]);
+        assert.isArray(result);
+        assert.deepEqual(result, [frame2]);
     }
 
     @test
-    public findPreferred_noFrames_returnsUndefined() {
+    public filterFrames_multipleMatches() {
         // Arrange
-        const frames: CommentsFrame[] = [];
+        const frame1 = UnknownFrame.fromFields(FrameIdentifiers.RVRB);
+        const frame2 = CommentsFrame.fromFields("foo");
+        const frame3 = CommentsFrame.fromFields("bar");
+
+        const frames = [frame1, frame2, frame3];
 
         // Act
-        const output = CommentsFrame.findPreferred(frames, "fux", "eng");
+        const result = CommentsFrame.filterFrames(frames);
 
         // Assert
-        assert.isUndefined(output);
+        assert.isArray(result);
+        assert.deepEqual(result, [frame2, frame3]);
     }
 
     @test
-    public findPreferred_firstFrameMatch() {
+    public filterFrames_allMatches() {
         // Arrange
-        const frames = [
-            CommentsFrame.fromDescription("fux", "eng")
-        ];
+        const frame1 = CommentsFrame.fromFields("foo");
+        const frame2 = CommentsFrame.fromFields("bar");
+        const frames = [frame1, frame2];
 
         // Act
-        const output = CommentsFrame.findPreferred(frames, "bux", "jpn");
+        const result = CommentsFrame.filterFrames(frames);
 
         // Assert
-        assert.isOk(output);
-        assert.strictEqual(output, frames[0]);
-    }
-
-    @test
-    public findPreferred_languageMatch() {
-        // Arrange
-        const frames = [
-            CommentsFrame.fromDescription("fux", "eng"),
-            CommentsFrame.fromDescription("bux", "eng"),
-            CommentsFrame.fromDescription("fux", "jpn"),
-        ];
-
-        // Act
-        const output = CommentsFrame.findPreferred(frames, "bux", "jpn");
-
-        // Assert
-        assert.isOk(output);
-        assert.strictEqual(output, frames[2]);
-    }
-
-    @test
-    public findPreferred_descriptionMatch() {
-        // Arrange
-        const frames = [
-            CommentsFrame.fromDescription("fux", "eng"),
-            CommentsFrame.fromDescription("bux", "eng"),
-        ];
-
-        // Act
-        const output = CommentsFrame.findPreferred(frames, "bux", "jpn");
-
-        // Assert
-        assert.isOk(output);
-        assert.strictEqual(output, frames[1]);
-    }
-
-    @test
-    public findPreferred_perfectMatch() {
-        // Arrange
-        const frames = [
-            CommentsFrame.fromDescription("fux", "eng"),
-            CommentsFrame.fromDescription("fux", "jpn"),
-            CommentsFrame.fromDescription("bux", "eng"),
-            CommentsFrame.fromDescription("bux", "jpn"),
-        ];
-
-        // Act
-        const output = CommentsFrame.findPreferred(frames, "bux", "jpn");
-
-        // Assert
-        assert.isOk(output);
-        assert.strictEqual(output, frames[3]);
+        assert.isArray(result);
+        assert.deepEqual(result, [frame1, frame2]);
     }
 
     @test
     public clone() {
         // Arrange
-        const frame = CommentsFrame.fromDescription("fux", "bux", StringType.UTF16BE);
-        frame.text = "qux";
+        const frame = CommentsFrame.fromFields("foo", "bar", "baz", StringType.UTF16BE);
 
         // Act
         const output = <CommentsFrame> frame.clone();
 
         // Assert
-        assert.isOk(output);
-        assert.equal(output.frameClassType, FrameClassType.CommentsFrame);
-        assert.strictEqual(output.frameId, FrameIdentifiers.COMM);
-
-        assert.strictEqual(output.description, frame.description);
-        assert.strictEqual(output.language, frame.language);
-        assert.strictEqual(output.textEncoding, frame.textEncoding);
-        assert.strictEqual(output.text, frame.text);
+        verifyFrame(output, frame.description, frame.language, frame.textEncoding, frame.text);
     }
 
-    @test
-    public render() {
+    @params([Id3v2Version.V22, StringType.Latin1], "v2_single_byte")
+    @params([Id3v2Version.V22, StringType.UTF16BE], "v2_multibyte")
+    @params([Id3v2Version.V23, StringType.Latin1], "v3_single_byte")
+    @params([Id3v2Version.V23, StringType.UTF16BE], "v3_multibyte")
+    @params([Id3v2Version.V24, StringType.Latin1], "v4_single_byte")
+    @params([Id3v2Version.V24, StringType.UTF16BE], "v4_multibyte")
+    public render([version, encoding]: [Id3v2Version, StringType]) {
         // Arrange
-        const header = new Id3v2FrameHeader(FrameIdentifiers.COMM);
-        header.frameSize = 11;
-        const data = ByteVector.concatenate(
-            header.render(4),
-            StringType.Latin1,
-            ByteVector.fromString("eng", StringType.Latin1),
-            ByteVector.fromString("fux", StringType.Latin1),
-            ByteVector.getTextDelimiter(StringType.Latin1),
-            ByteVector.fromString("bux", StringType.Latin1)
-        );
-        const frame = CommentsFrame.fromOffsetRawData(data, 0, header, 4);
+        const frame = CommentsFrame.fromFields("bar", "foo", "eng", encoding);
 
         // Act
-        const output = frame.render(4);
+        const output = frame.render(version);
 
         // Assert
         assert.isOk(output);
-        Testers.bvEqual(output, data);
 
+        const expectedFieldBytes = ByteVector.concatenate(
+            encoding,                                        // Encoding
+            ByteVector.fromString("eng", StringType.Latin1), // Language
+            ByteVector.fromString("bar", encoding),          // Description
+            ByteVector.getTextDelimiter(encoding),           // Delimiter
+            ByteVector.fromString("foo", encoding)           // Comment text
+        );
+        const header = new FrameHeader(FrameIdentifiers.COMM, FrameFlags.None, expectedFieldBytes.length);
+        const expectedBytes = ByteVector.concatenate(header.render(version), expectedFieldBytes);
+        Testers.bvEqual(output, expectedBytes);
+    }
+
+    @params([Id3v2Version.V22, StringType.UTF16], "v2")
+    @params([Id3v2Version.V23, StringType.UTF16], "v3")
+    @params([Id3v2Version.V24, StringType.UTF8], "v4")
+    public render_utf8([version, outputEncoding]: [Id3v2Version, StringType]) {
+        // Arrange
+        const frame = CommentsFrame.fromFields("bar", "foo", "eng", StringType.UTF8);
+
+        // Act
+        const output = frame.render(version);
+
+        // Assert
+        assert.isOk(output);
+
+        const expectedFieldBytes = ByteVector.concatenate(
+            outputEncoding,                                  // Encoding
+            ByteVector.fromString("eng", StringType.Latin1), // Language
+            ByteVector.fromString("bar", outputEncoding),    // Description
+            ByteVector.getTextDelimiter(outputEncoding),     // Delimiter
+            ByteVector.fromString("foo", outputEncoding)     // Comment text
+        );
+        const header = new FrameHeader(FrameIdentifiers.COMM, FrameFlags.None, expectedFieldBytes.length);
+        const expectedBytes = ByteVector.concatenate(header.render(version), expectedFieldBytes);
+        Testers.bvEqual(output, expectedBytes);
+    }
+
+    @test
+    public render_descriptionOnly() {
+        // Arrange
+        const frame = CommentsFrame.fromFields("foo", "", "eng", StringType.Latin1);
+
+        // Act
+        const result = frame.render(Id3v2Version.V24);
+
+        // Assert
+        assert.isOk(result);
+
+        const expectedFieldBytes = ByteVector.concatenate(
+            StringType.Latin1,
+            ByteVector.fromString("eng", StringType.Latin1), // Language
+            ByteVector.fromString("foo", StringType.Latin1), // Description
+            ByteVector.getTextDelimiter(StringType.Latin1),  // Delimiter
+        );
+        const header = new FrameHeader(FrameIdentifiers.COMM, FrameFlags.None, expectedFieldBytes.length);
+        const expectedBytes = ByteVector.concatenate(header.render(Id3v2Version.V24), expectedFieldBytes);
+        Testers.bvEqual(result, expectedBytes);
+    }
+
+    @test
+    public render_commentsOnly() {
+        // Arrange
+        const frame = CommentsFrame.fromFields("", "foo", "eng", StringType.Latin1);
+
+        // Act
+        const result = frame.render(Id3v2Version.V24);
+
+        // Assert
+        assert.isOk(result);
+
+        const expectedFieldBytes = ByteVector.concatenate(
+            StringType.Latin1,
+            ByteVector.fromString("eng", StringType.Latin1), // Language
+            ByteVector.getTextDelimiter(StringType.Latin1),  // Delimiter
+            ByteVector.fromString("foo", StringType.Latin1), // Comment text
+        );
+        const header = new FrameHeader(FrameIdentifiers.COMM, FrameFlags.None, expectedFieldBytes.length);
+        const expectedBytes = ByteVector.concatenate(header.render(Id3v2Version.V24), expectedFieldBytes);
+        Testers.bvEqual(result, expectedBytes);
     }
 }

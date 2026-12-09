@@ -1,222 +1,192 @@
 import {params, suite, test} from "@testdeck/mocha";
 import {assert} from "chai";
 
+import Frame from "../../src/id3v2/frames/frame";
 import FrameConstructorTests from "./frameConstructorTests";
+import FrameHeader from "../../src/id3v2/frames/frameHeader";
 import Id3v2Settings from "../../src/id3v2/id3v2Settings";
 import PropertyTests from "../utilities/propertyTests";
-import {TextInformationFrame} from "../../src/id3v2/frames/textInformationFrame";
+import TextInformationFrame from "../../src/id3v2/frames/textInformationFrame";
+import UnknownFrame from "../../src/id3v2/frames/unknownFrame";
 import {ByteVector, StringType} from "../../src/byteVector";
-import {Frame, FrameClassType} from "../../src/id3v2/frames/frame";
-import {Id3v2FrameFlags, Id3v2FrameHeader} from "../../src/id3v2/frames/frameHeader";
+import {FrameFlags, Id3v2Version} from "../../src/id3v2/enums";
 import {FrameIdentifier, FrameIdentifiers} from "../../src/id3v2/frameIdentifiers";
 import {Testers} from "../utilities/testers";
 
-const getTestFrame = (): TextInformationFrame => {
-    const header = new Id3v2FrameHeader(FrameIdentifiers.TCOP);
-    header.frameSize = 8;
-    const data = ByteVector.concatenate(
-        header.render(4),
-        StringType.Latin1,
-        ByteVector.fromString("foo", StringType.Latin1),
-        ByteVector.getTextDelimiter(StringType.Latin1),
-        ByteVector.fromString("bar", StringType.Latin1),
-    );
+const assertFrame = (frame: TextInformationFrame, frameId: FrameIdentifier, text: string[], encoding: StringType) => {
+    assert.isOk(frame);
+    assert.instanceOf<TextInformationFrame>(frame, TextInformationFrame);
+    assert.strictEqual(frame.frameId, frameId);
 
-    return TextInformationFrame.fromOffsetRawData(data, 0, header, 4);
+    assert.isOk(frame.text);
+    assert.deepStrictEqual(frame.text, text);
+    assert.strictEqual(frame.textEncoding, encoding);
 }
 
 @suite class Id3v2_TextInformationFrame_ConstructorTests extends FrameConstructorTests {
-    public get fromOffsetRawData(): (d: ByteVector, o: number, h: Id3v2FrameHeader, v: number) => Frame {
-        return TextInformationFrame.fromOffsetRawData;
+    public get fromFieldBytes(): (h: FrameHeader, d: ByteVector, v: Id3v2Version) => Frame {
+        return TextInformationFrame.fromFieldBytes;
+    }
+
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public fromFieldBytes_empty_throws(version: Id3v2Version) {
+        // Arrange
+        const fieldBytes = ByteVector.empty();
+        const header = new FrameHeader(FrameIdentifiers.TCOP, FrameFlags.None, fieldBytes.length);
+
+        // Act / Assert
+        assert.throws(() => TextInformationFrame.fromFieldBytes(header, fieldBytes, version));
+    }
+
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public fromFieldBytes_noText_returnsEmptyFrame(version: Id3v2Version) {
+        // Arrange
+        const fieldBytes = ByteVector.fromByte(StringType.UTF16BE);
+        const header = new FrameHeader(FrameIdentifiers.TCOP, FrameFlags.None, fieldBytes.length);
+
+        // Act
+        const frame = TextInformationFrame.fromFieldBytes(header, fieldBytes, version);
+
+        // Assert
+        assertFrame(frame, FrameIdentifiers.TCOP, [], StringType.UTF16BE);
+    }
+
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public fromFieldBytes_nullText_returnsEmptyFrame(version: Id3v2Version) {
+        // Arrange
+        const fieldBytes = ByteVector.concatenate(
+            StringType.UTF16BE, // Encoding
+            0x00, 0x00, 0x00    // Text
+        );
+        const header = new FrameHeader(FrameIdentifiers.TCOP, FrameFlags.None, fieldBytes.length);
+
+        // Act
+        const frame = TextInformationFrame.fromFieldBytes(header, fieldBytes, version);
+
+        // Assert
+        assertFrame(frame, FrameIdentifiers.TCOP, [], StringType.UTF16BE);
+    }
+
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v2")
+    public fromFieldBytes_v3NotSplitType_returnsSingleTextField(version: Id3v2Version) {
+        // Arrange
+        const fieldBytes = ByteVector.concatenate(
+            StringType.Latin1,                                  // Encoding
+            ByteVector.fromString("fux/bux", StringType.Latin1) // Text
+        );
+        const header = new FrameHeader(FrameIdentifiers.TALB, FrameFlags.None, fieldBytes.length);
+
+        // Act
+        const frame = TextInformationFrame.fromFieldBytes(header, fieldBytes, version);
+
+        // Assert
+        assertFrame(frame, FrameIdentifiers.TALB, ["fux/bux"], StringType.Latin1);
+    }
+
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v2")
+    public fromFieldBytes_v3SplitType_returnsFrameSplitBySlash(version: Id3v2Version) {
+        // Arrange
+        const fieldBytes = ByteVector.concatenate(
+            StringType.Latin1,                                  // Encoding
+            ByteVector.fromString("fux/bux", StringType.Latin1) // Text
+        );
+        const header = new FrameHeader(FrameIdentifiers.TCOM, FrameFlags.None, fieldBytes.length);
+
+        // Act
+        const frame = TextInformationFrame.fromFieldBytes(header, fieldBytes, version);
+
+        // Assert
+        assertFrame(frame, FrameIdentifiers.TCOM, ["fux", "bux"], StringType.Latin1);
+    }
+
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v2")
+    public fromFieldBytes_v3WithNullBytes_discardsDataAfterNull(version: Id3v2Version) {
+        // Arrange
+        const fieldBytes = ByteVector.concatenate(
+            StringType.Latin1,                               // Encoding
+            ByteVector.fromString("foo", StringType.Latin1), // Text
+            0x00,                                            // ...
+            ByteVector.fromString("bar", StringType.Latin1)  // ...
+        );
+        const header = new FrameHeader(FrameIdentifiers.TCOM, FrameFlags.None, fieldBytes.length);
+
+        // Act
+        const frame = TextInformationFrame.fromFieldBytes(header, fieldBytes, version);
+
+        // Assert
+        assertFrame(frame, FrameIdentifiers.TCOM, ["foo"], StringType.Latin1);
+    }
+
+    @params(StringType.Latin1, "single_byte")
+    @params(StringType.UTF16BE, "multi_byte")
+    public fromFieldBytes_v4_returnsFrameSplitByDelimiter(encoding: StringType) {
+        // Arrange
+        const fieldBytes = ByteVector.concatenate(
+            encoding,                               // Encoding
+            ByteVector.fromString("fux", encoding), // Text
+            ByteVector.getTextDelimiter(encoding),  // ...
+            ByteVector.fromString("bux", encoding), // ...
+        );
+        const header = new FrameHeader(FrameIdentifiers.TCOP, FrameFlags.None, fieldBytes.length);
+
+        // Act
+        const frame = TextInformationFrame.fromFieldBytes(header, fieldBytes, Id3v2Version.V24);
+
+        // Assert
+        assertFrame(frame,FrameIdentifiers.TCOP, ["fux", "bux"], encoding);
     }
 
     @test
-    public fromIdentifier_falsyIdentifier() {
+    public fromFields_falsyIdentifier() {
         // Act/Assert
-        Testers.testTruthy((v: FrameIdentifier) => { TextInformationFrame.fromIdentifier(v); });
+        Testers.testTruthy((v: FrameIdentifier) => { TextInformationFrame.fromFields(v); });
     }
 
     @test
-    public fromIdentifier_noEncoding_returnsFrameWithDefaultEncoding() {
+    public fromFields_withIdentifier() {
         // Act
-        const frame = TextInformationFrame.fromIdentifier(FrameIdentifiers.TCOP);
+        const frame = TextInformationFrame.fromFields(FrameIdentifiers.TCOP);
 
         // Assert
-        assert.isOk(frame);
-        assert.strictEqual(frame.frameClassType, FrameClassType.TextInformationFrame);
-        assert.strictEqual(frame.frameId, FrameIdentifiers.TCOP);
-
-        assert.isOk(frame.text);
-        assert.isArray(frame.text);
-        assert.isEmpty(frame.text);
-        assert.strictEqual(frame.textEncoding, Id3v2Settings.defaultEncoding);
+        assertFrame(frame, FrameIdentifiers.TCOP, [], Id3v2Settings.defaultEncoding);
     }
 
     @test
-    public fromIdentifier_withEncoding_returnsFrameWithProvidedEncoding() {
+    public fromFields_withIdentifierText() {
         // Act
-        const frame = TextInformationFrame.fromIdentifier(FrameIdentifiers.TCOP, StringType.Latin1);
+        const frame = TextInformationFrame.fromFields(FrameIdentifiers.TCOP, ["foo", "bar"]);
 
         // Assert
-        Id3v2_TextInformationFrame_ConstructorTests.assertFrame(frame, FrameIdentifiers.TCOP, []);
+        assertFrame(frame, FrameIdentifiers.TCOP, ["foo", "bar"], Id3v2Settings.defaultEncoding);
     }
 
     @test
-    public fromOffsetRawData_emptyFrame_returnsEmptyFrame() {
-        // Arrange
-        const bodyBytes = ByteVector.empty();
-        const header = new Id3v2FrameHeader(FrameIdentifiers.TCOP, Id3v2FrameFlags.None, bodyBytes.length);
-        const data = ByteVector.concatenate(
-            0x00, 0x00,
-            header.render(3),
-            bodyBytes
-        );
-
+    public fromFields_withIdentifierTextEncoding() {
         // Act
-        const frame = TextInformationFrame.fromOffsetRawData(data, 2, header, 3);
+        const frame = TextInformationFrame.fromFields(FrameIdentifiers.TCOP, ["foo", "bar"], StringType.UTF16BE);
 
         // Assert
-        assert.isOk(frame);
-        assert.strictEqual(frame.frameId, FrameIdentifiers.TCOP);
-        assert.deepEqual(frame.text, []);
-        assert.strictEqual(frame.textEncoding, Id3v2Settings.defaultEncoding);
-    }
-
-    @test
-    public fromOffsetRawData_v3NotSplitType_returnsSingleTextField() {
-        // Arrange
-        const bodyBytes = ByteVector.concatenate(
-            StringType.Latin1,
-            ByteVector.fromString("fux/bux", StringType.Latin1)
-        );
-        const header = new Id3v2FrameHeader(FrameIdentifiers.TALB, Id3v2FrameFlags.None, bodyBytes.length);
-        const data = ByteVector.concatenate(
-            0x00, 0x00,
-            header.render(3),
-            bodyBytes
-        );
-
-        // Act
-        const frame = TextInformationFrame.fromOffsetRawData(data, 2, header, 3);
-
-        // Assert
-        Id3v2_TextInformationFrame_ConstructorTests.assertFrame(frame, FrameIdentifiers.TALB, ["fux/bux"]);
-    }
-
-    @test
-    public fromOffsetRawData_v3SplitType_returnsFrameSplitBySlash() {
-        // Arrange
-        const bodyBytes = ByteVector.concatenate(
-            StringType.Latin1,
-            ByteVector.fromString("fux/bux", StringType.Latin1)
-        );
-        const header = new Id3v2FrameHeader(FrameIdentifiers.TCOM, Id3v2FrameFlags.None, bodyBytes.length);
-        const data = ByteVector.concatenate(
-            0x00, 0x00,
-            header.render(3),
-            bodyBytes
-        );
-
-        // Act
-        const frame = TextInformationFrame.fromOffsetRawData(data, 2, header, 3);
-
-        // Assert
-        Id3v2_TextInformationFrame_ConstructorTests.assertFrame(frame, FrameIdentifiers.TCOM, ["fux", "bux"]);
-    }
-
-    @test
-    public fromOffsetRawData_v3WithNullBytes_discardsDataAfterNull() {
-        // Arrange
-        const bodyBytes = ByteVector.concatenate(
-            StringType.Latin1,
-            ByteVector.fromString("foo", StringType.Latin1),
-            0x00,
-            ByteVector.fromString("bar", StringType.Latin1)
-        );
-        const header = new Id3v2FrameHeader(FrameIdentifiers.TCOM, Id3v2FrameFlags.None, bodyBytes.length);
-        const data = ByteVector.concatenate(header.render(3), bodyBytes);
-
-        // Act
-        const frame = TextInformationFrame.fromOffsetRawData(data, 0, header, 3);
-
-        // Assert
-        Id3v2_TextInformationFrame_ConstructorTests.assertFrame(frame, FrameIdentifiers.TCOM, ["foo"]);
-    }
-
-    @test
-    public fromOffsetRawData_v4_returnsFrameSplitByDelimiter() {
-        // Arrange
-        const header = new Id3v2FrameHeader(FrameIdentifiers.TCOP);
-        header.frameSize = 19;
-        const data = ByteVector.concatenate(
-            0x00, 0x00,
-            header.render(4),
-            StringType.UTF16BE,
-            ByteVector.fromString("fux", StringType.UTF16BE),
-            ByteVector.getTextDelimiter(StringType.UTF16BE),
-            ByteVector.fromString("bux", StringType.UTF16BE),
-            0x0, 0x0,   // Extra nulls to trigger null stripping logic
-        );
-
-        // Act
-        const frame = TextInformationFrame.fromOffsetRawData(data, 2, header, 4);
-
-        // Assert
-        Id3v2_TextInformationFrame_ConstructorTests.assertFrame(
-            frame,
-            FrameIdentifiers.TCOP,
-            ["fux", "bux"],
-            StringType.UTF16BE
-        );
-    }
-
-    private static assertFrame(
-        frame: TextInformationFrame,
-        frameId: FrameIdentifier,
-        text: string[],
-        encoding: StringType = StringType.Latin1
-    ): void {
-        assert.isOk(frame);
-        assert.strictEqual(frame.frameClassType, FrameClassType.TextInformationFrame);
-        assert.strictEqual(frame.frameId, frameId);
-
-        assert.isOk(frame.text);
-        assert.deepStrictEqual(frame.text, text);
-        assert.strictEqual(frame.textEncoding, encoding);
+        assertFrame(frame, FrameIdentifiers.TCOP, ["foo", "bar"], StringType.UTF16BE);
     }
 }
 
 @suite class Id3v2_TextInformationFrame_PropertyTests {
-    @test
-    public getText() {
-        // Arrange
-        const frame = getTestFrame();
-
-        // Act
-        const text = frame.text;
-        text.push("new item");
-
-        // Assert - new item not added to frame
-        assert.notEqual(frame.text, text);
-        assert.strictEqual(2, frame.text.length);
-    }
-
-    @test
-    public setText() {
-        // Arrange
-        const frame = getTestFrame();
-
-        // Act / Assert
-        PropertyTests.propertyRoundTrip((v) => { frame.text = v; }, () => frame.text, ["bux", "fux"]);
-    }
-
     @params(undefined, "undefined")
     @params(null, "null")
     @params([], "empty_array")
     @params(["bar"], "truthy")
-    public setText_values(value: string[]) {
+    public text_values(value: string[]) {
         // Arrange
-        const frame = TextInformationFrame.fromIdentifier(FrameIdentifiers.TCOP);
+        const frame = TextInformationFrame.fromFields(FrameIdentifiers.TCOP);
 
         // Act
         frame.text = value;
@@ -226,30 +196,14 @@ const getTestFrame = (): TextInformationFrame => {
     }
 
     @test
-    public setEncoding_notRead() {
+    public encoding() {
         // Arrange
-        const frame = getTestFrame();
+        const frame = TextInformationFrame.fromFields(FrameIdentifiers.TCOP, ["foo"]);
+        const get = () => frame.textEncoding;
+        const set = (v: StringType) => { frame.textEncoding = v; };
 
         // Act / Assert
-        PropertyTests.propertyRoundTrip(
-            (v) => { frame.textEncoding = v; },
-            () => frame.textEncoding,
-            StringType.UTF16BE
-        );
-    }
-
-    @test
-    public setEncoding_read() {
-        // Arrange
-        const frame = getTestFrame();
-        const _ = frame.text;   // Force a read
-
-        // Act / Assert
-        PropertyTests.propertyRoundTrip(
-            (v) => { frame.textEncoding = v; },
-            () => frame.textEncoding,
-            StringType.UTF16BE
-        );
+        PropertyTests.propertyRoundTrip(set, get, StringType.UTF16BE);
     }
 }
 
@@ -257,109 +211,177 @@ const getTestFrame = (): TextInformationFrame => {
     @test
     public clone_returnsCopy() {
         // Arrange
-        const frame = getTestFrame();
+        const frame = TextInformationFrame.fromFields(FrameIdentifiers.TCOP, ["foo"], StringType.UTF16LE);
 
         // Act
         const output = <TextInformationFrame> frame.clone();
 
         // Assert
-        assert.ok(output);
-        assert.strictEqual(output.frameClassType, FrameClassType.TextInformationFrame);
-        assert.strictEqual(frame.frameId, FrameIdentifiers.TCOP);
-
-        assert.deepStrictEqual(frame.text, output.text);
-        assert.strictEqual(frame.textEncoding, output.textEncoding);
+        assertFrame(output, frame.frameId, frame.text, frame.textEncoding);
     }
 
     @test
-    public find_falsyFrames() {
-        // Act
-        Testers.testTruthy((v: TextInformationFrame[]) => {
-            TextInformationFrame.findTextInformationFrame(v, FrameIdentifiers.TCOP);
-        });
+    public filterFrames_falsyFrames() {
+        // Act/Assert
+        Testers.testTruthy((v: TextInformationFrame[]) => { TextInformationFrame.filterFrames(v); });
     }
 
     @test
-    public find_invalidIdentity() {
-        // Act
-        Testers.testTruthy((v: FrameIdentifier) => { TextInformationFrame.findTextInformationFrame([], v); });
-    }
-
-    @test
-    public find_emptyFrames_returnsUndefined() {
+    public filterFrames_noIdentifier_noFrames() {
         // Arrange
-        const frames: TextInformationFrame[] = [];
+        const frames: Frame[] = [];
 
         // Act
-        const output = TextInformationFrame.findTextInformationFrame(frames, FrameIdentifiers.TCOM);
+        const output = TextInformationFrame.filterFrames(frames);
 
         // Assert
-        assert.isUndefined(output);
+        assert.isArray(output);
+        assert.isEmpty(output);
     }
 
     @test
-    public find_frameExists() {
+    public filterFrames_noIdentifier_noMatch() {
         // Arrange
-        const frames = [
-            TextInformationFrame.fromIdentifier(FrameIdentifiers.TCOP),
-            TextInformationFrame.fromIdentifier(FrameIdentifiers.TCOM)
-        ];
-
-        // Act
-        const output = TextInformationFrame.findTextInformationFrame(frames, FrameIdentifiers.TCOM);
-
-        // Assert
-        assert.isOk(output);
-        assert.equal(output, frames[1]);
-    }
-
-    @test
-    public find_frameExists_returnsFirstMatch() {
-        // Arrange
-        const frame1 = TextInformationFrame.fromIdentifier(FrameIdentifiers.TCOM);
-        const frame2 = TextInformationFrame.fromIdentifier(FrameIdentifiers.TCOM);
+        const frame1 = UnknownFrame.fromFields(FrameIdentifiers.RVRB);
+        const frame2 = UnknownFrame.fromFields(FrameIdentifiers.RVRB);
         const frames = [frame1, frame2];
 
         // Act
-        const output = TextInformationFrame.findTextInformationFrame(frames, FrameIdentifiers.TCOM);
+        const result = TextInformationFrame.filterFrames(frames);
 
         // Assert
-        assert.strictEqual(output, frame1);
+        assert.isArray(result);
+        assert.isEmpty(result);
     }
 
     @test
-    public find_frameDoesNotExist() {
+    public filterFrames_noIdentifier_singleMatch() {
         // Arrange
-        const frames = [
-            TextInformationFrame.fromIdentifier(FrameIdentifiers.TCOP),
-            TextInformationFrame.fromIdentifier(FrameIdentifiers.TCOM)
-        ];
+        const frame1 = UnknownFrame.fromFields(FrameIdentifiers.RVRB);
+        const frame2 = TextInformationFrame.fromFields(FrameIdentifiers.TCOP);
+        const frames = [frame1, frame2];
 
         // Act
-        const output = TextInformationFrame.findTextInformationFrame(frames, FrameIdentifiers.TALB);
+        const result = TextInformationFrame.filterFrames(frames);
 
         // Assert
-        assert.isUndefined(output);
+        assert.isArray(result);
+        assert.deepEqual(result, [frame2]);
     }
 
-    @params(-1, "negative")
-    @params(1.23, "float")
-    @params(0x100, "too_big")
-    public render_invalidVersion_throws(version: number) {
+    @test
+    public filterFrames_noIdentifier_multipleMatches() {
         // Arrange
-        const frame = getTestFrame();
+        const frame1 = UnknownFrame.fromFields(FrameIdentifiers.RVRB);
+        const frame2 = TextInformationFrame.fromFields(FrameIdentifiers.TCOP);
+        const frame3 = TextInformationFrame.fromFields(FrameIdentifiers.TCOP);
 
-        // Act/Assert
-        assert.throws(() => frame.render(version));
+        const frames = [frame1, frame2, frame3];
+
+        // Act
+        const result = TextInformationFrame.filterFrames(frames);
+
+        // Assert
+        assert.isArray(result);
+        assert.deepEqual(result, [frame2, frame3]);
     }
 
-    @params(2, "v2")
-    @params(3, "v3")
-    @params(4, "v4")
-    public render_empty_returnEmptyVector(version: number) {
+    @test
+    public filterFrames_noIdentifier_allMatches() {
         // Arrange
-        const frame = TextInformationFrame.fromIdentifier(FrameIdentifiers.TALB);
-        frame.text = [];
+        const frame1 = TextInformationFrame.fromFields(FrameIdentifiers.TCOP);
+        const frame2 = TextInformationFrame.fromFields(FrameIdentifiers.TCOP);
+        const frames = [frame1, frame2];
+
+        // Act
+        const result = TextInformationFrame.filterFrames(frames);
+
+        // Assert
+        assert.isArray(result);
+        assert.deepEqual(result, [frame1, frame2]);
+    }
+
+    @test
+    public filterFrames_withIdentifier_noFrames() {
+        // Arrange
+        const frames: Frame[] = [];
+
+        // Act
+        const output = TextInformationFrame.filterFrames(frames);
+
+        // Assert
+        assert.isArray(output);
+        assert.isEmpty(output);
+    }
+
+    @test
+    public filterFrames_withIdentifier_noMatch() {
+        // Arrange
+        const frame1 = TextInformationFrame.fromFields(FrameIdentifiers.TCOM);
+        const frame2 = TextInformationFrame.fromFields(FrameIdentifiers.TCOM);
+        const frames = [frame1, frame2];
+
+        // Act
+        const result = TextInformationFrame.filterFrames(frames, FrameIdentifiers.TCOP);
+
+        // Assert
+        assert.isArray(result);
+        assert.isEmpty(result);
+    }
+
+    @test
+    public filterFrames_withIdentifier_singleMatch() {
+        // Arrange
+        const frame1 = TextInformationFrame.fromFields(FrameIdentifiers.TCOM);
+        const frame2 = TextInformationFrame.fromFields(FrameIdentifiers.TCOP);
+        const frames = [frame1, frame2];
+
+        // Act
+        const result = TextInformationFrame.filterFrames(frames, FrameIdentifiers.TCOP);
+
+        // Assert
+        assert.isArray(result);
+        assert.deepEqual(result, [frame2]);
+    }
+
+    @test
+    public filterFrames_withIdentifier_multipleMatches() {
+        // Arrange
+        const frame1 = TextInformationFrame.fromFields(FrameIdentifiers.TCOM);
+        const frame2 = TextInformationFrame.fromFields(FrameIdentifiers.TCOP);
+        const frame3 = TextInformationFrame.fromFields(FrameIdentifiers.TCOP);
+
+        const frames = [frame1, frame2, frame3];
+
+        // Act
+        const result = TextInformationFrame.filterFrames(frames, FrameIdentifiers.TCOP);
+
+        // Assert
+        assert.isArray(result);
+        assert.deepEqual(result, [frame2, frame3]);
+    }
+
+    @test
+    public filterFrames_withIdentifier_allMatches() {
+        // Arrange
+        const frame1 = TextInformationFrame.fromFields(FrameIdentifiers.TCOP);
+        const frame2 = TextInformationFrame.fromFields(FrameIdentifiers.TCOP);
+        const frames = [frame1, frame2];
+
+        // Act
+        const result = TextInformationFrame.filterFrames(frames, FrameIdentifiers.TCOP);
+
+        // Assert
+        assert.isArray(result);
+        assert.deepEqual(result, [frame1, frame2]);
+    }
+
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public render_empty_returnEmptyVector(version: Id3v2Version) {
+        // Arrange
+        const frame = TextInformationFrame.fromFields(FrameIdentifiers.TALB, []);
 
         // Act
         const result = frame.render(version);
@@ -369,13 +391,12 @@ const getTestFrame = (): TextInformationFrame => {
         assert.strictEqual(result.length, 0);
     }
 
-    @params(2, "v2")
-    @params(3, "v3")
-    @params(4, "v4")
-    public render_falsyValues_returnEmptyVector(version: number) {
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public render_falsyValues_returnEmptyVector(version: Id3v2Version) {
         // Arrange
-        const frame = TextInformationFrame.fromIdentifier(FrameIdentifiers.TALB);
-        frame.text = [undefined, null, ""];
+        const frame = TextInformationFrame.fromFields(FrameIdentifiers.TALB, [undefined, null, ""]);
 
         // Act
         const result = frame.render(version);
@@ -385,96 +406,75 @@ const getTestFrame = (): TextInformationFrame => {
         assert.strictEqual(result.length, 0);
     }
 
-    @test
-    public render_v4MultiByteEncoding() {
+    @params(StringType.Latin1, "single_byte")
+    @params(StringType.UTF16BE, "multi_byte")
+    public render_v4EncodingTest(encoding: StringType) {
         // Arrange
-        const frame = TextInformationFrame.fromIdentifier(FrameIdentifiers.TALB);
-        frame.text = ["foo", "bar", "baz"]
-        frame.textEncoding = StringType.UTF16BE;
+        const frame = TextInformationFrame.fromFields(FrameIdentifiers.TALB, ["foo", "bar", "baz"], encoding);
 
         // Act
-        const result = frame.render(4);
+        const result = frame.render(Id3v2Version.V24);
 
         // Assert
         assert.isOk(result);
 
-        const expected = ByteVector.concatenate(
-            FrameIdentifiers.TALB.render(4),
-            ByteVector.fromUint(23),
-            ByteVector.fromUshort(Id3v2FrameFlags.None),
-            StringType.UTF16BE,
-            ByteVector.fromString("foo", StringType.UTF16BE),
-            ByteVector.getTextDelimiter(StringType.UTF16BE),
-            ByteVector.fromString("bar", StringType.UTF16BE),
-            ByteVector.getTextDelimiter(StringType.UTF16BE),
-            ByteVector.fromString("baz", StringType.UTF16BE)
+        const fieldBytes = ByteVector.concatenate(
+            encoding,                               // Encoding
+            ByteVector.fromString("foo", encoding), // Text
+            ByteVector.getTextDelimiter(encoding),  // ...
+            ByteVector.fromString("bar", encoding), // ...
+            ByteVector.getTextDelimiter(encoding),  // ...
+            ByteVector.fromString("baz", encoding)  // ...
         );
+        const header = new FrameHeader(FrameIdentifiers.TALB, FrameFlags.None, fieldBytes.length);
+        const expected = ByteVector.concatenate(header.render(Id3v2Version.V24), fieldBytes);
         Testers.bvEqual(result, expected);
     }
 
-    @test
-    public render_v4SingleByteEncoding() {
+    @params([Id3v2Version.V22, StringType.Latin1], "v2_single_byte")
+    @params([Id3v2Version.V22, StringType.UTF16BE], "v2_multi_byte")
+    @params([Id3v2Version.V23, StringType.Latin1], "v3_single_byte")
+    @params([Id3v2Version.V23, StringType.UTF16BE], "v3_multi_byte")
+    public render_v3WithSplit([version, encoding]: [Id3v2Version, StringType]) {
         // Arrange
-        const frame = TextInformationFrame.fromIdentifier(FrameIdentifiers.TALB);
-        frame.text = ["foo", "bar", "baz"]
-        frame.textEncoding = StringType.Latin1;
+        const frame = TextInformationFrame.fromFields(FrameIdentifiers.TCOP, ["fux", "bux"], encoding);
 
         // Act
-        const result = frame.render(4);
-
-        // Assert
-        assert.isOk(result);
-
-        const expected = ByteVector.concatenate(
-            FrameIdentifiers.TALB.render(4),
-            ByteVector.fromUint(12),
-            ByteVector.fromUshort(Id3v2FrameFlags.None),
-            StringType.Latin1,
-            ByteVector.fromString("foo", StringType.Latin1),
-            ByteVector.getTextDelimiter(StringType.Latin1),
-            ByteVector.fromString("bar", StringType.Latin1),
-            ByteVector.getTextDelimiter(StringType.Latin1),
-            ByteVector.fromString("baz", StringType.Latin1)
-        );
-        Testers.bvEqual(result, expected);
-    }
-
-    @test
-    public render_v3WithSplit() {
-        // Arrange
-        const bodyBytes = ByteVector.concatenate(
-            StringType.UTF16BE,
-            ByteVector.fromString("fux/bux", StringType.UTF16BE)
-        );
-        const header = new Id3v2FrameHeader(FrameIdentifiers.TCOP, Id3v2FrameFlags.None, bodyBytes.length);
-        const data = ByteVector.concatenate(header.render(3), bodyBytes);
-        const frame = TextInformationFrame.fromOffsetRawData(data, 0, header, 3);
-
-        // Act
-        const output = frame.render(3);
+        const output = frame.render(version);
 
         // Assert
         assert.ok(output);
-        Testers.bvEqual(output, data);
+
+        const fieldBytes = ByteVector.concatenate(
+            encoding,                                  // Encoding
+            ByteVector.fromString("fux/bux", encoding) // Text
+        );
+        const header = new FrameHeader(FrameIdentifiers.TCOP, FrameFlags.None, fieldBytes.length);
+        const expected = ByteVector.concatenate(header.render(version), fieldBytes);
+        Testers.bvEqual(output, expected);
     }
 
-    @test
-    public render_v3WithoutSplit() {
+    @params([Id3v2Version.V22, StringType.Latin1], "v2_single_byte")
+    @params([Id3v2Version.V22, StringType.UTF16BE], "v2_multi_byte")
+    @params([Id3v2Version.V23, StringType.Latin1], "v3_single_byte")
+    @params([Id3v2Version.V23, StringType.UTF16BE], "v3_multi_byte")
+    public render_v3WithoutSplit([version, encoding]: [Id3v2Version, StringType]) {
         // Arrange
-        const bodyBytes = ByteVector.concatenate(
-            StringType.UTF16BE,
-            ByteVector.fromString("fux", StringType.UTF16BE)
-        );
-        const header = new Id3v2FrameHeader(FrameIdentifiers.TCOP, Id3v2FrameFlags.None, bodyBytes.length);
-        const data = ByteVector.concatenate(header.render(3), bodyBytes);
-        const frame = TextInformationFrame.fromOffsetRawData(data, 0, header, 3);
+        const frame = TextInformationFrame.fromFields(FrameIdentifiers.TCOP, ["fux"], encoding);
 
         // Act
-        const output = frame.render(3);
+        const output = frame.render(version);
 
         // Assert
         assert.ok(output);
-        Testers.bvEqual(output, data);
+
+        const fieldBytes = ByteVector.concatenate(
+            encoding,                              // Encoding
+            ByteVector.fromString("fux", encoding) // Text
+        );
+        const header = new FrameHeader(FrameIdentifiers.TCOP, FrameFlags.None, fieldBytes.length);
+        const expected = ByteVector.concatenate(header.render(version), fieldBytes);
+        Testers.bvEqual(output, expected);
     }
 
     @params([[], ""], "empty")
@@ -482,8 +482,7 @@ const getTestFrame = (): TextInformationFrame => {
     @params([["foo", "bar"], "foo; bar"], "multiple")
     public toString_returnsText([text, expected]: [string[], string]) {
         // Arrange
-        const frame = TextInformationFrame.fromIdentifier(FrameIdentifiers.TCOP);
-        frame.text = text;
+        const frame = TextInformationFrame.fromFields(FrameIdentifiers.TCOP, text);
 
         // Act
         const result = frame.toString();

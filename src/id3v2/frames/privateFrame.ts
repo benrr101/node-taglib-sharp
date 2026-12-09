@@ -1,9 +1,10 @@
+import Frame from "./frame";
+import FrameHeader from "./frameHeader";
 import {ByteVector, StringType} from "../../byteVector";
+import {Id3v2Version} from "../enums";
 import {CorruptFileError, NotImplementedError} from "../../errors";
-import {Frame, FrameClassType} from "./frame";
-import {Id3v2FrameHeader} from "./frameHeader";
 import {FrameIdentifiers} from "../frameIdentifiers";
-import {Guards} from "../../utils";
+import {ArrayUtils, Guards} from "../../utils";
 
 /**
  * This class extends {@link Frame} implementing support for ID3v2 private (PRIV) frames.
@@ -16,52 +17,54 @@ export default class PrivateFrame extends Frame {
 
     // #region Constructors
 
-    private constructor(header: Id3v2FrameHeader) {
+    private constructor(header: FrameHeader) {
         super(header);
     }
 
     /**
-     * Constructs and initializes a new instance with the provided owner
-     * @param owner Owner of the private frame
+     * Constructs and initialized a new instance by parsing the owner and private data from the
+     * provided fields bytes.
+     * @param header Header of the frame
+     * @param fieldBytes Bytes that contain the fields of the frame
+     * @param _version ID3v2 version the frame was originally encoded with
      */
-    public static fromOwner(owner: string): PrivateFrame {
-        const frame = new PrivateFrame(new Id3v2FrameHeader(FrameIdentifiers.PRIV));
-        frame._owner = owner;
-        frame._privateData = ByteVector.empty();
+    public static fromFieldBytes(header: FrameHeader, fieldBytes: ByteVector, _version: Id3v2Version): PrivateFrame {
+        Guards.truthy(header, "header");
+        Guards.truthy(fieldBytes, "fieldBytes");
+
+        if (fieldBytes.length < 1) {
+            throw new CorruptFileError("A private frame must contain at least 1 byte");
+        }
+
+        // Owner identifier      <text string> $00
+        // The private data      <binary data>
+
+        const frame = new PrivateFrame(header);
+
+        const fields = fieldBytes.split(ByteVector.getTextDelimiter(StringType.Latin1), 1, 2);
+        frame._owner = fields[0].toString(StringType.Latin1);
+        frame._privateData = fields[1]?.toByteVector() ?? ByteVector.empty();
+
         return frame;
     }
 
     /**
-     * Constructs and initializes a new instance by reading its raw data in a specified ID3v2
-     * version. This method allows for offset reading from the data byte vector.
-     * @param data Raw representation of the new frame
-     * @param offset What offset in `data` the frame actually begins. Must be positive,
-     *     safe integer
-     * @param header Header of the frame found at `data` in the data
-     * @param version ID3v2 version the frame was originally encoded with
+     * Constructs and initializes a new instance with the provided owner
+     * @param owner Optional, owner of the private frame. If omitted, defaults to `""`.
+     * @param privateData Optional, private data contained in the frame. If omitted, defaults to
+     *     an empty {@link ByteVector}.
      */
-    public static fromOffsetRawData(
-        data: ByteVector,
-        offset: number,
-        header: Id3v2FrameHeader,
-        version: number
-    ): PrivateFrame {
-        Guards.truthy(data, "data");
-        Guards.uint(offset, "offset");
-        Guards.truthy(header, "header");
-        Guards.byte(version, "version");
+    public static fromFields(owner?: string, privateData?: ByteVector): PrivateFrame {
+        const frame = new PrivateFrame(new FrameHeader(FrameIdentifiers.PRIV));
+        frame._owner = owner ?? "";
+        frame._privateData = privateData ?? ByteVector.empty();
 
-        const frame = new PrivateFrame(header);
-        frame.setData(data, offset, false, version);
         return frame;
     }
 
     // #endregion
 
     // #region Public Properties
-
-    /** @inheritDoc */
-    public get frameClassType(): FrameClassType { return FrameClassType.PrivateFrame; }
 
     /**
      * Gets the owner of the current instance.
@@ -81,41 +84,21 @@ export default class PrivateFrame extends Frame {
 
     // #endregion
 
-    /**
-     * Get a specified private frame from the list of private frames that matches the provided
-     * parameters.
-     * @param frames List of frames to search
-     * @param owner Owner to match when searching
-     * @returns Matching frame or `undefined` if a match was not found
-     */
-    public static find(frames: PrivateFrame[], owner: string): PrivateFrame {
+    public static filterFrames(frames: Frame[]): PrivateFrame[] {
         Guards.truthy(frames, "frames");
-
-        return frames.find((f) => f._owner === owner);
+        return ArrayUtils.ofType(frames, PrivateFrame);
     }
 
     /** @inheritDoc */
     public clone(): Frame {
-        const frame = PrivateFrame.fromOwner(this._owner);
-        frame._privateData = this._privateData.toByteVector();
-        return frame;
+        return PrivateFrame.fromFields(this._owner, this._privateData.toByteVector());
     }
 
     /** @inheritDoc */
-    protected parseFields(data: ByteVector): void {
-        if (data.length < 1) {
-            throw new CorruptFileError("A private frame must contain at least 1 byte");
-        }
-
-        const l = data.split(ByteVector.getTextDelimiter(StringType.Latin1), 1, 2);
-        this._owner = l[0].toString(StringType.Latin1);
-        this._privateData = l[1]?.toByteVector() || ByteVector.empty();
-    }
-
-    /** @inheritDoc */
-    protected renderFields(version: number): ByteVector {
-        if (version < 3) {
+    protected renderFields(version: Id3v2Version): ByteVector {
+        if (version === Id3v2Version.V22) {
             throw new NotImplementedError();
+            // @TODO: I don't think this should throw ... maybe return nothing?
         }
 
         return ByteVector.concatenate(

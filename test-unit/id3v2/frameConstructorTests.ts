@@ -1,40 +1,31 @@
 import {test} from "@testdeck/mocha";
 
+import Frame from "../../src/id3v2/frames/frame";
+import FrameHeader from "../../src/id3v2/frames/frameHeader";
 import {ByteVector} from "../../src/byteVector";
-import {Frame} from "../../src/id3v2/frames/frame";
-import {Id3v2FrameHeader} from "../../src/id3v2/frames/frameHeader";
+import {Id3v2Version} from "../../src/id3v2/enums";
 import {FrameIdentifiers} from "../../src/id3v2/frameIdentifiers";
 import {Testers} from "../utilities/testers";
 
 export default abstract class FrameConstructorTests {
 
-    public abstract get fromOffsetRawData(): (d: ByteVector, o: number, h: Id3v2FrameHeader, v: number) => Frame;
+    public abstract get fromFieldBytes(): (h: FrameHeader, d: ByteVector, v: Id3v2Version) => Frame;
 
     @test
-    public fromOffsetRawData_falsyData_throws() {
-        // Arrange
-        const header = new Id3v2FrameHeader(FrameIdentifiers.WCOM);
-
-        // Act/Assert
-        Testers.testTruthy((v: ByteVector) => { this.fromOffsetRawData(v, 2, header, 4); });
-    }
-
-    @test
-    public fromOffsetRawData_invalidVersion_throws() {
-        // Arrange
-        const data = ByteVector.empty();
-        const header = new Id3v2FrameHeader(FrameIdentifiers.WCOM);
-
-        // Act/Assert
-        Testers.testUint((v: number) => { this.fromOffsetRawData(data, v, header, 4); });
-    }
-
-    @test
-    public fromOffsetRawData_falsyHeader_throws() {
+    public fromFieldBytes_falsyHeader_throws() {
         // Arrange
         const data = ByteVector.empty();
 
         // Act/Assert
-        Testers.testTruthy((v: Id3v2FrameHeader) => { this.fromOffsetRawData(data, 2, v, 4); });
+        Testers.testTruthy((v: FrameHeader) => { this.fromFieldBytes(v, data, Id3v2Version.V24); });
+    }
+
+    @test
+    public fromFieldBytes_falsyFieldBytes_throws() {
+        // Arrange
+        const header = new FrameHeader(FrameIdentifiers.WCOM);
+
+        // Act/Assert
+        Testers.testTruthy((v: ByteVector) => { this.fromFieldBytes(header, v, Id3v2Version.V24); });
     }
 }

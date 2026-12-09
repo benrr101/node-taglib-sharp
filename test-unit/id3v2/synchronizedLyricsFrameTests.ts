@@ -1,16 +1,40 @@
-import {suite, test} from "@testdeck/mocha";
+import {params, suite, test} from "@testdeck/mocha";
 import {assert} from "chai";
 
+import Frame from "../../src/id3v2/frames/frame";
 import FrameConstructorTests from "./frameConstructorTests";
+import FrameHeader from "../../src/id3v2/frames/frameHeader";
 import Id3v2Settings from "../../src/id3v2/id3v2Settings";
 import PropertyTests from "../utilities/propertyTests";
+import UnknownFrame from "../../src/id3v2/frames/unknownFrame";
 import {ByteVector, StringType} from "../../src/byteVector";
-import {Frame, FrameClassType} from "../../src/id3v2/frames/frame";
-import {Id3v2FrameHeader} from "../../src/id3v2/frames/frameHeader";
+import {FrameFlags, Id3v2Version, SynchronizedTextType, TimestampFormat} from "../../src/id3v2/enums";
 import {FrameIdentifiers} from "../../src/id3v2/frameIdentifiers";
 import {SynchronizedLyricsFrame, SynchronizedText} from "../../src/id3v2/frames/synchronizedLyricsFrame";
 import {Testers} from "../utilities/testers";
-import {SynchronizedTextType, TimestampFormat} from "../../src/id3v2/utilTypes";
+
+const assertFrame = (
+    frame: SynchronizedLyricsFrame,
+    description: string,
+    format: TimestampFormat,
+    language: string,
+    text: SynchronizedText[],
+    textEncoding: StringType,
+    textType: SynchronizedTextType
+) => {
+    assert.isOk(frame);
+    assert.instanceOf<SynchronizedLyricsFrame>(frame, SynchronizedLyricsFrame);
+    assert.strictEqual(frame.frameId, FrameIdentifiers.SYLT);
+
+    assert.strictEqual(frame.description, description);
+    assert.strictEqual(frame.format, format);
+    assert.strictEqual(frame.language, language);
+    assert.strictEqual(frame.textEncoding, textEncoding);
+    assert.strictEqual(frame.textType, textType);
+
+    assert.isArray(frame.text);
+    assert.deepStrictEqual(frame.text, text);
+}
 
 @suite class Id3v2_SynchronizedTextTests {
     @test
@@ -42,261 +66,353 @@ import {SynchronizedTextType, TimestampFormat} from "../../src/id3v2/utilTypes";
 }
 
 @suite class Id3v2_SynchronizedLyricsFrame_ConstructorTests extends FrameConstructorTests {
-    public get fromOffsetRawData(): (d: ByteVector, o: number, h: Id3v2FrameHeader, v: number) => Frame {
-        return SynchronizedLyricsFrame.fromOffsetRawData;
+    public get fromFieldBytes(): (h: FrameHeader, d:ByteVector, v: Id3v2Version) => Frame {
+        return SynchronizedLyricsFrame.fromFieldBytes;
+    }
+
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public fromFieldBytes_notEnoughBytes(version: Id3v2Version) {
+        // Arrange
+        const fieldBytes = ByteVector.fromByteArray([0x00, 0x00, 0x00, 0x00, 0x00]);
+        const header = new FrameHeader(FrameIdentifiers.SYLT, FrameFlags.None, fieldBytes.length);
+
+        // Act / Assert
+        assert.throws(() => { SynchronizedLyricsFrame.fromFieldBytes(header, fieldBytes, version); });
+    }
+
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public fromFieldBytes_missingDelimiter(version: Id3v2Version) {
+        // Arrange
+        const fieldBytes = ByteVector.concatenate(
+            StringType.Latin1,                                     // Text encoding
+            ByteVector.fromString("eng", StringType.Latin1),       // Language
+            TimestampFormat.Unknown,                               // Timestamp format
+            SynchronizedTextType.Other,                            // Content type
+            ByteVector.fromString("foobarbaz", StringType.Latin1), // Content descriptor (unterminated)
+        );
+        const header = new FrameHeader(FrameIdentifiers.SYLT, FrameFlags.None, fieldBytes.length);
+
+        // Act / Assert
+        assert.throws(() => { SynchronizedLyricsFrame.fromFieldBytes(header, fieldBytes, version); });
+    }
+
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public fromFieldBytes_noDelimiterForSynchronizedText(version: Id3v2Version) {
+        // Arrange
+        const fieldBytes = ByteVector.concatenate(
+            StringType.Latin1,                                     // Text encoding
+            ByteVector.fromString("eng", StringType.Latin1),       // Language
+            TimestampFormat.Unknown,                               // Timestamp format
+            SynchronizedTextType.Other,                            // Content type
+            ByteVector.fromString("foobarbaz", StringType.Latin1), // Content descriptor
+            ByteVector.getTextDelimiter(StringType.Latin1),        // Delimiter
+            ByteVector.fromString("fux", StringType.Latin1)        // Lyric (unterminated)
+        );
+        const header = new FrameHeader(FrameIdentifiers.SYLT, FrameFlags.None, fieldBytes.length);
+
+        // Act / Assert
+        assert.throws(() => { SynchronizedLyricsFrame.fromFieldBytes(header, fieldBytes, version); });
+    }
+
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public fromFieldBytes_incompleteSynchronizedText(version: Id3v2Version) {
+        // Arrange
+        const content1 = new SynchronizedText(123, "foo");
+        const content2 = new SynchronizedText(456, "bar");
+
+        const fieldBytes = ByteVector.concatenate(
+            StringType.Latin1,                                  // Text encoding
+            ByteVector.fromString("fux", StringType.Latin1),    // Language
+            TimestampFormat.AbsoluteMilliseconds,               // Timestamp format
+            SynchronizedTextType.Trivia,                        // Content type
+            ByteVector.fromString("baz", StringType.Latin1),    // Content descriptor
+            ByteVector.getTextDelimiter(StringType.Latin1),     // Delimiter
+            content1.render(StringType.Latin1),                 // Lyric 1
+            content2.render(StringType.Latin1).subarray(0, 5),  // Lyric 2 (incomplete)
+        );
+        const header = new FrameHeader(FrameIdentifiers.SYLT, FrameFlags.None, fieldBytes.length);
+
+        // Act / Assert
+        assert.throws(() => { SynchronizedLyricsFrame.fromFieldBytes(header, fieldBytes, version); });
+    }
+
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public fromFieldBytes_noData(version: Id3v2Version) {
+        // Arrange
+        const fieldBytes = ByteVector.concatenate(
+            StringType.UTF16BE,                               // Encoding
+            ByteVector.fromString("fux", StringType.Latin1),  // Language
+            TimestampFormat.AbsoluteMilliseconds,             // Timestamp format
+            SynchronizedTextType.Trivia,                      // Content type
+            ByteVector.fromString("bux", StringType.UTF16BE), // Content descriptor
+            ByteVector.getTextDelimiter(StringType.UTF16BE),  // Delimiter
+        );
+        const header = new FrameHeader(FrameIdentifiers.SYLT, FrameFlags.None, fieldBytes.length);
+
+        // Act
+        const frame = SynchronizedLyricsFrame.fromFieldBytes(header, fieldBytes, version);
+
+        // Assert
+        assertFrame(
+            frame,
+            "bux",
+            TimestampFormat.AbsoluteMilliseconds,
+            "fux",
+            [],
+            StringType.UTF16BE,
+            SynchronizedTextType.Trivia
+        );
+    }
+
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public fromFieldBytes_oneLyric(version: Id3v2Version) {
+        // Arrange
+        const lyric1 = new SynchronizedText(123, "foo");
+
+        const fieldBytes = ByteVector.concatenate(
+            StringType.UTF16BE,                               // Text encoding
+            ByteVector.fromString("eng", StringType.Latin1),  // Language
+            TimestampFormat.AbsoluteMilliseconds,             // Timestamp format
+            SynchronizedTextType.Trivia,                      // Content type
+            ByteVector.fromString("bux", StringType.UTF16BE), // Content descriptor
+            ByteVector.getTextDelimiter(StringType.UTF16BE),  // Delimiter
+            lyric1.render(StringType.UTF16BE)                 // Lyric 1
+        );
+        const header = new FrameHeader(FrameIdentifiers.SYLT, FrameFlags.None, fieldBytes.length);
+
+        // Act
+        const frame = SynchronizedLyricsFrame.fromFieldBytes(header, fieldBytes, version);
+
+        // Assert
+        assertFrame(
+            frame,
+            "bux",
+            TimestampFormat.AbsoluteMilliseconds,
+            "eng",
+            [lyric1],
+            StringType.UTF16BE,
+            SynchronizedTextType.Trivia
+        );
+    }
+
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public fromFieldBytes_twoLyrics(version: Id3v2Version) {
+        // Arrange
+        const lyric1 = new SynchronizedText(123, "foo");
+        const lyric2 = new SynchronizedText(456, "bar");
+
+        const fieldBytes = ByteVector.concatenate(
+            StringType.Latin1,                               // Text encoding
+            ByteVector.fromString("eng", StringType.Latin1), // Language
+            TimestampFormat.AbsoluteMilliseconds,            // Timestamp format
+            SynchronizedTextType.Trivia,                     // Content type
+            ByteVector.fromString("bux", StringType.Latin1), // Content descriptor
+            ByteVector.getTextDelimiter(StringType.Latin1),  // Delimiter
+            lyric1.render(StringType.Latin1),                // Lyric 1
+            lyric2.render(StringType.Latin1)                 // Lyric 2
+        );
+        const header = new FrameHeader(FrameIdentifiers.SYLT, FrameFlags.None, fieldBytes.length);
+
+        // Act
+        const frame = SynchronizedLyricsFrame.fromFieldBytes(header, fieldBytes, version);
+
+        // Assert
+        assertFrame(
+            frame,
+            "bux",
+            TimestampFormat.AbsoluteMilliseconds,
+            "eng",
+            [lyric1, lyric2],
+            StringType.Latin1,
+            SynchronizedTextType.Trivia
+        );
+    }
+
+    @params(StringType.Latin1, "single_byte")
+    @params(StringType.UTF16BE, "multi_byte")
+    public fromFieldBytes_encodingTest(encoding: StringType) {
+        // Arrange
+        const lyric1 = new SynchronizedText(123, "foo");
+        const lyric2 = new SynchronizedText(234, "bar");
+
+        const fieldBytes = ByteVector.concatenate(
+            encoding,                                         // Text encoding
+            ByteVector.fromString("eng", StringType.Latin1),  // Language
+            TimestampFormat.AbsoluteMpegFrames,               // Timestamp format
+            SynchronizedTextType.Events,                      // Content type
+            ByteVector.fromString("baz", encoding),           // Content descriptor
+            ByteVector.getTextDelimiter(encoding),            // Delimiter
+            lyric1.render(encoding),                          // Lyric 1
+            lyric2.render(encoding)                           // Lyric 2
+        );
+        const header = new FrameHeader(FrameIdentifiers.SYLT, FrameFlags.None, fieldBytes.length);
+
+        // Act
+        const frame = SynchronizedLyricsFrame.fromFieldBytes(header, fieldBytes, Id3v2Version.V24);
+
+        // Assert
+        assertFrame(
+            frame,
+            "baz",
+            TimestampFormat.AbsoluteMpegFrames,
+            "eng",
+            [lyric1, lyric2],
+            encoding,
+            SynchronizedTextType.Events
+        );
     }
 
     @test
-    public fromInfo_withoutEncoding() {
-        // Arrange
-        const description = "fux";
-        const language = "bux";
-        const textType = SynchronizedTextType.Lyrics;
-
+    public fromFields_noParams() {
         // Act
-        const frame = SynchronizedLyricsFrame.fromInfo(description, language, textType);
+        const frame = SynchronizedLyricsFrame.fromFields();
 
         // Assert
-        Id3v2_SynchronizedLyricsFrame_ConstructorTests.assertFrame(
+        assertFrame(
             frame,
-            description,
+            "",
             TimestampFormat.Unknown,
-            language,
+            "XXX",
             [],
             Id3v2Settings.defaultEncoding,
-            textType
+            SynchronizedTextType.Other
         );
     }
 
     @test
-    public fromInfo_withEncoding() {
-        // Arrange
-        const description = "fux";
-        const encoding = StringType.UTF16BE;
-        const language = "bux";
-        const textType = SynchronizedTextType.Lyrics;
-
+    public fromFields_withDescription() {
         // Act
-        const frame = SynchronizedLyricsFrame.fromInfo(description, language, textType, encoding);
+        const frame = SynchronizedLyricsFrame.fromFields("foo");
 
         // Assert
-        Id3v2_SynchronizedLyricsFrame_ConstructorTests.assertFrame(
+        assertFrame(
             frame,
-            description,
+            "foo",
             TimestampFormat.Unknown,
-            language,
+            "XXX",
             [],
-            encoding,
-            textType
+            Id3v2Settings.defaultEncoding,
+            SynchronizedTextType.Other
         );
     }
 
     @test
-    public fromOffsetRawData_notEnoughBytes() {
+    public fromFields_withDescriptionLyrics() {
         // Arrange
-        const header = new Id3v2FrameHeader(FrameIdentifiers.SYLT);
-        header.frameSize = 5;
-        const data = ByteVector.concatenate(
-            0x00, 0x00,
-            header.render(4),
-            0x00, 0x00, 0x00, 0x00, 0x00
-        );
-
-        // Act / Assert
-        assert.throws(() => { SynchronizedLyricsFrame.fromOffsetRawData(data, 2, header, 4); });
-    }
-
-    @test
-    public fromOffsetRawData_missingDelimiter() {
-        // Arrange
-        const header = new Id3v2FrameHeader(FrameIdentifiers.SYLT);
-        header.frameSize = 10;
-        const data = ByteVector.concatenate(
-            0x00, 0x00,
-            header.render(4),
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-            0x01, 0x02, 0x03, 0x04, 0x05
-        );
-
-        // Act / Assert
-        assert.throws(() => { SynchronizedLyricsFrame.fromOffsetRawData(data, 2, header, 4); });
-    }
-
-    @test
-    public fromOffsetRawData_noDelimiterForSynchronizedText() {
-        // Arrange
-        const header = new Id3v2FrameHeader(FrameIdentifiers.SYLT);
-        header.frameSize = 16;
-        const data = ByteVector.concatenate(
-            0x00, 0x00,
-            header.render(4),
-            StringType.UTF16BE,
-            ByteVector.fromString("fux", StringType.Latin1),
-            TimestampFormat.AbsoluteMilliseconds,
-            SynchronizedTextType.Trivia,
-            ByteVector.fromString("bux", StringType.UTF16BE),
-            0x01, 0x02, 0x03, 0x04
-        );
-
-        // Act / Assert
-        assert.throws(() => { SynchronizedLyricsFrame.fromOffsetRawData(data, 2, header, 4); });
-    }
-
-    @test
-    public fromOffsetRawData_incompleteSynchronizedText() {
-        // Arrange
-        const header = new Id3v2FrameHeader(FrameIdentifiers.SYLT);
-        header.frameSize = 34;
-        const content1 = new SynchronizedText(123, "qux");
-        const content2 = new SynchronizedText(456, "zux");
-        const data = ByteVector.concatenate(
-            0x00, 0x00,
-            header.render(4),
-            StringType.UTF16BE,
-            ByteVector.fromString("fux", StringType.Latin1),
-            TimestampFormat.AbsoluteMilliseconds,
-            SynchronizedTextType.Trivia,
-            ByteVector.fromString("bux", StringType.UTF16BE),
-            ByteVector.getTextDelimiter(StringType.UTF16BE),
-            content1.render(StringType.UTF16BE),
-            content2.render(StringType.UTF16BE)
-        );
+        const lyric = new SynchronizedText(1234, "bar");
 
         // Act
-        const frame = SynchronizedLyricsFrame.fromOffsetRawData(data, 2, header, 4);
+        const frame = SynchronizedLyricsFrame.fromFields("foo", [lyric]);
 
         // Assert
-        Id3v2_SynchronizedLyricsFrame_ConstructorTests.assertFrame(
+        assertFrame(
             frame,
-            "bux",
-            TimestampFormat.AbsoluteMilliseconds,
-            "fux",
-            [content1],
-            StringType.UTF16BE,
-            SynchronizedTextType.Trivia
+            "foo",
+            TimestampFormat.Unknown,
+            "XXX",
+            [lyric],
+            Id3v2Settings.defaultEncoding,
+            SynchronizedTextType.Other
         );
     }
 
     @test
-    public fromOffsetRawData_noData() {
+    public fromFields_withDescriptionLyricsLanguage() {
         // Arrange
-        const header = new Id3v2FrameHeader(FrameIdentifiers.SYLT);
-        header.frameSize = 14;
-        const data = ByteVector.concatenate(
-            0x00, 0x00,
-            header.render(4),
-            StringType.UTF16BE,
-            ByteVector.fromString("fux", StringType.Latin1),
-            TimestampFormat.AbsoluteMilliseconds,
-            SynchronizedTextType.Trivia,
-            ByteVector.fromString("bux", StringType.UTF16BE),
-            ByteVector.getTextDelimiter(StringType.UTF16BE),
-        );
+        const lyric = new SynchronizedText(1234, "bar");
 
         // Act
-        const frame = SynchronizedLyricsFrame.fromOffsetRawData(data, 2, header, 4);
+        const frame = SynchronizedLyricsFrame.fromFields("foo", [lyric], "eng");
 
         // Assert
-        Id3v2_SynchronizedLyricsFrame_ConstructorTests.assertFrame(
+        assertFrame(
             frame,
-            "bux",
-            TimestampFormat.AbsoluteMilliseconds,
-            "fux",
-            [],
-            StringType.UTF16BE,
-            SynchronizedTextType.Trivia
+            "foo",
+            TimestampFormat.Unknown,
+            "eng",
+            [lyric],
+            Id3v2Settings.defaultEncoding,
+            SynchronizedTextType.Other
         );
     }
 
     @test
-    public fromOffsetRawData_singleData() {
+    public fromFields_withDescriptionLyricsLanguageType() {
         // Arrange
-        const header = new Id3v2FrameHeader(FrameIdentifiers.SYLT);
-        header.frameSize = 26;
-        const content1 = new SynchronizedText(123, "qux");
-        const data = ByteVector.concatenate(
-            0x00, 0x00,
-            header.render(4),
-            StringType.UTF16BE,
-            ByteVector.fromString("fux", StringType.Latin1),
-            TimestampFormat.AbsoluteMilliseconds,
-            SynchronizedTextType.Trivia,
-            ByteVector.fromString("bux", StringType.UTF16BE),
-            ByteVector.getTextDelimiter(StringType.UTF16BE),
-            content1.render(StringType.UTF16BE)
-        );
+        const lyric = new SynchronizedText(1234, "bar");
 
         // Act
-        const frame = SynchronizedLyricsFrame.fromOffsetRawData(data, 2, header, 4);
+        const frame = SynchronizedLyricsFrame.fromFields("foo", [lyric], "eng", SynchronizedTextType.Chord);
 
         // Assert
-        Id3v2_SynchronizedLyricsFrame_ConstructorTests.assertFrame(
+        assertFrame(
             frame,
-            "bux",
-            TimestampFormat.AbsoluteMilliseconds,
-            "fux",
-            [content1],
-            StringType.UTF16BE,
-            SynchronizedTextType.Trivia
+            "foo",
+            TimestampFormat.Unknown,
+            "eng",
+            [lyric],
+            Id3v2Settings.defaultEncoding,
+            SynchronizedTextType.Chord
         );
     }
 
     @test
-    public fromOffsetRawData_multipleData() {
+    public fromFields_withDescriptionLyricsLanguageTypeEncoding() {
         // Arrange
-        const header = new Id3v2FrameHeader(FrameIdentifiers.SYLT);
-        header.frameSize = 38;
-        const content1 = new SynchronizedText(123, "qux");
-        const content2 = new SynchronizedText(456, "zux");
-        const data = ByteVector.concatenate(
-            0x00, 0x00,
-            header.render(4),
-            StringType.UTF16BE,
-            ByteVector.fromString("fux", StringType.Latin1),
-            TimestampFormat.AbsoluteMilliseconds,
-            SynchronizedTextType.Trivia,
-            ByteVector.fromString("bux", StringType.UTF16BE),
-            ByteVector.getTextDelimiter(StringType.UTF16BE),
-            content1.render(StringType.UTF16BE),
-            content2.render(StringType.UTF16BE)
-        );
+        const lyric = new SynchronizedText(1234, "bar");
 
         // Act
-        const frame = SynchronizedLyricsFrame.fromOffsetRawData(data, 2, header, 4);
+        const frame = SynchronizedLyricsFrame.fromFields(
+            "foo",
+            [lyric],
+            "eng",
+            SynchronizedTextType.Chord,
+            StringType.Hex
+        );
 
         // Assert
-        Id3v2_SynchronizedLyricsFrame_ConstructorTests.assertFrame(
-            frame,
-            "bux",
-            TimestampFormat.AbsoluteMilliseconds,
-            "fux",
-            [content1, content2],
-            StringType.UTF16BE,
-            SynchronizedTextType.Trivia
-        );
+        assertFrame(frame,  "foo", TimestampFormat.Unknown, "eng", [lyric], StringType.Hex, SynchronizedTextType.Chord);
     }
 
-    private static assertFrame(
-        frame: SynchronizedLyricsFrame,
-        d: string,
-        f: TimestampFormat,
-        l: string,
-        t: SynchronizedText[],
-        te: StringType,
-        tt: SynchronizedTextType
-    ) {
-        assert.isOk(frame);
-        assert.strictEqual(frame.frameClassType, FrameClassType.SynchronizedLyricsFrame);
-        assert.strictEqual(frame.frameId, FrameIdentifiers.SYLT);
+    @test
+    public fromFields_withDescriptionLyricsLanguageTypeEncodingType() {
+        // Arrange
+        const lyric = new SynchronizedText(1234, "bar");
 
-        assert.strictEqual(frame.description, d);
-        assert.strictEqual(frame.format, f);
-        assert.strictEqual(frame.language, l);
-        assert.strictEqual(frame.textEncoding, te);
-        assert.strictEqual(frame.textType, tt);
+        // Act
+        const frame = SynchronizedLyricsFrame.fromFields(
+            "foo",
+            [lyric],
+            "eng",
+            SynchronizedTextType.Chord,
+            StringType.Hex,
+            TimestampFormat.AbsoluteMpegFrames
+        );
 
-        assert.isArray(frame.text);
-        assert.deepStrictEqual(frame.text, t);
+        // Assert
+        assertFrame(
+            frame,
+            "foo",
+            TimestampFormat.AbsoluteMpegFrames,
+            "eng",
+            [lyric],
+            StringType.Hex,
+            SynchronizedTextType.Chord
+        );
     }
 }
 
@@ -304,7 +420,7 @@ import {SynchronizedTextType, TimestampFormat} from "../../src/id3v2/utilTypes";
     @test
     public description() {
         // Arrange
-        const frame = SynchronizedLyricsFrame.fromInfo("foo", "bar", SynchronizedTextType.Chord);
+        const frame = SynchronizedLyricsFrame.fromFields("foo");
         const set = (v: string) => { frame.description = v; };
         const get = () => frame.description;
 
@@ -316,7 +432,7 @@ import {SynchronizedTextType, TimestampFormat} from "../../src/id3v2/utilTypes";
     @test
     public format() {
         // Arrange
-        const frame = SynchronizedLyricsFrame.fromInfo("foo", "bar", SynchronizedTextType.Chord);
+        const frame = SynchronizedLyricsFrame.fromFields("foo");
 
         // Act / Assert
         PropertyTests.propertyRoundTrip(
@@ -329,7 +445,7 @@ import {SynchronizedTextType, TimestampFormat} from "../../src/id3v2/utilTypes";
     @test
     public language() {
         // Arrange
-        const frame = SynchronizedLyricsFrame.fromInfo("foo", "bar", SynchronizedTextType.Chord);
+        const frame = SynchronizedLyricsFrame.fromFields("foo");
         const set = (v: string) => { frame.language = v; };
         const get = () => frame.language;
 
@@ -342,7 +458,7 @@ import {SynchronizedTextType, TimestampFormat} from "../../src/id3v2/utilTypes";
     @test
     public text() {
         // Arrange
-        const frame = SynchronizedLyricsFrame.fromInfo("foo", "bar", SynchronizedTextType.Chord);
+        const frame = SynchronizedLyricsFrame.fromFields("foo",);
         const set = (v: SynchronizedText[]) => { frame.text = v; };
         const get = () => frame.text;
         const value = [new SynchronizedText(123, "foo")];
@@ -356,7 +472,7 @@ import {SynchronizedTextType, TimestampFormat} from "../../src/id3v2/utilTypes";
     @test
     public textEncoding() {
         // Arrange
-        const frame = SynchronizedLyricsFrame.fromInfo("foo", "bar", SynchronizedTextType.Chord);
+        const frame = SynchronizedLyricsFrame.fromFields("foo");
 
         // Act / Assert
         PropertyTests.propertyRoundTrip(
@@ -369,7 +485,7 @@ import {SynchronizedTextType, TimestampFormat} from "../../src/id3v2/utilTypes";
     @test
     public textType() {
         // Arrange
-        const frame = SynchronizedLyricsFrame.fromInfo("foo", "bar", SynchronizedTextType.Chord);
+        const frame = SynchronizedLyricsFrame.fromFields("foo");
 
         // Act / Assert
         PropertyTests.propertyRoundTrip(
@@ -382,238 +498,287 @@ import {SynchronizedTextType, TimestampFormat} from "../../src/id3v2/utilTypes";
 
 @suite class Id3v2_SynchronizedLyricsFrame_MethodTests {
     @test
-    public find_falsyFrames() {
-        // Act / Assert
-        Testers.testTruthy((v: SynchronizedLyricsFrame[]) => {
-            SynchronizedLyricsFrame.find(v, "fux", SynchronizedTextType.Chord);
-        });
-    }
-
-    @test
-    public find_emptyFrames() {
-        // Act
-        const output = SynchronizedLyricsFrame.find([], "fux", SynchronizedTextType.Chord);
-
-        // Assert
-        assert.isUndefined(output);
-    }
-
-    @test
-    public find_noMatchWithoutLanguage() {
-        // Arrange
-        const frames = [
-            SynchronizedLyricsFrame.fromInfo("foo", "bar", SynchronizedTextType.Trivia), // desc does not match
-            SynchronizedLyricsFrame.fromInfo("fux", "bux", SynchronizedTextType.Trivia)  // type does not match
-        ];
-
-        // Act
-        const output = SynchronizedLyricsFrame.find(frames, "fux", SynchronizedTextType.Chord);
-
-        // Assert
-        assert.isUndefined(output);
-    }
-
-    @test
-    public find_noMatchWithLanguage() {
-        // Arrange
-        const frames = [
-            SynchronizedLyricsFrame.fromInfo("foo", "bar", SynchronizedTextType.Trivia), // desc does not match
-            SynchronizedLyricsFrame.fromInfo("fux", "bar", SynchronizedTextType.Trivia), // lang goes not match
-            SynchronizedLyricsFrame.fromInfo("fux", "bux", SynchronizedTextType.Trivia)  // type does not match
-        ];
-
-        // Act
-        const output = SynchronizedLyricsFrame.find(frames, "fux", SynchronizedTextType.Chord, "bux");
-
-        // Assert
-        assert.isUndefined(output);
-    }
-
-    @test
-    public find_matchExists() {
-        // Arrange
-        const frames = [
-            SynchronizedLyricsFrame.fromInfo("foo", "bar", SynchronizedTextType.Trivia), // desc does not match
-            SynchronizedLyricsFrame.fromInfo("fux", "bar", SynchronizedTextType.Trivia), // lang goes not match
-            SynchronizedLyricsFrame.fromInfo("fux", "bux", SynchronizedTextType.Trivia), // type does not match
-            SynchronizedLyricsFrame.fromInfo("fux", "bux", SynchronizedTextType.Chord)   // Is match
-        ];
-
-        // Act
-        const output = SynchronizedLyricsFrame.find(frames, "fux", SynchronizedTextType.Chord, "bux");
-
-        // Assert
-        assert.isOk(output);
-        assert.strictEqual(output, frames[3]);
-    }
-
-    @test
-    public findPreferred_falsyFrames() {
-        // Act / Assert
-        assert.throws(() => {
-            SynchronizedLyricsFrame.findPreferred(undefined, "fux", "bux", SynchronizedTextType.Chord);
-        });
-        assert.throws(() => {
-            SynchronizedLyricsFrame.findPreferred(null, "fux", "bux", SynchronizedTextType.Chord);
-        });
-    }
-
-    @test
-    public findPreferred_noFrames() {
-        // Act
-        const output = SynchronizedLyricsFrame.findPreferred([], "fux", "bux", SynchronizedTextType.Chord);
-
-        // Assert
-        assert.isUndefined(output);
-    }
-
-    @test
-    public findPreferred_perfectMatch() {
-        // Arrange
-        const frames = [
-            SynchronizedLyricsFrame.fromInfo("foo", "bar", SynchronizedTextType.Trivia), // desc does not match
-            SynchronizedLyricsFrame.fromInfo("fux", "bar", SynchronizedTextType.Trivia), // lang goes not match
-            SynchronizedLyricsFrame.fromInfo("fux", "bux", SynchronizedTextType.Trivia), // type does not match
-            SynchronizedLyricsFrame.fromInfo("fux", "bux", SynchronizedTextType.Chord)   // perfect match
-        ];
-
-        // Act
-        const output = SynchronizedLyricsFrame.findPreferred(frames, "fux", "bux", SynchronizedTextType.Chord);
-
-        // Assert
-        assert.isOk(output);
-        assert.strictEqual(output, frames[3]);
-    }
-
-    @test
-    public findPreferred_descLangMatch() {
-        // Arrange
-        const frames = [
-            SynchronizedLyricsFrame.fromInfo("foo", "bar", SynchronizedTextType.Trivia), // desc does not match
-            SynchronizedLyricsFrame.fromInfo("fux", "bar", SynchronizedTextType.Trivia), // lang goes not match
-            SynchronizedLyricsFrame.fromInfo("fux", "bux", SynchronizedTextType.Trivia), // type does not match
-        ];
-
-        // Act
-        const output = SynchronizedLyricsFrame.findPreferred(frames, "fux", "bux", SynchronizedTextType.Chord);
-
-        // Assert
-        assert.isOk(output);
-        assert.strictEqual(output, frames[2]);
-    }
-
-    @test
-    public findPreferred_langMatch() {
-        // Arrange
-        const frames = [
-            SynchronizedLyricsFrame.fromInfo("foo", "bar", SynchronizedTextType.Trivia), // nothing matches
-            SynchronizedLyricsFrame.fromInfo("foo", "bux", SynchronizedTextType.Trivia), // lang matches
-        ];
-
-        // Act
-        const output = SynchronizedLyricsFrame.findPreferred(frames, "fux", "bux", SynchronizedTextType.Chord);
-
-        // Assert
-        assert.isOk(output);
-        assert.strictEqual(output, frames[1]);
-    }
-
-    @test
-    public findPreferred_descMatch() {
-        // Arrange
-        const frames = [
-            SynchronizedLyricsFrame.fromInfo("foo", "bar", SynchronizedTextType.Trivia), // nothing matches
-            SynchronizedLyricsFrame.fromInfo("fux", "bar", SynchronizedTextType.Trivia), // desc matches
-        ];
-
-        // Act
-        const output = SynchronizedLyricsFrame.findPreferred(frames, "fux", "bux", SynchronizedTextType.Chord);
-
-        // Assert
-        assert.isOk(output);
-        assert.strictEqual(output, frames[1]);
-    }
-
-    @test
-    public findPreferred_typeMatch() {
-        // Arrange
-        const frames = [
-            SynchronizedLyricsFrame.fromInfo("foo", "bar", SynchronizedTextType.Trivia), // nothing matches
-            SynchronizedLyricsFrame.fromInfo("foo", "bar", SynchronizedTextType.Chord),  // type matches
-        ];
-
-        // Act
-        const output = SynchronizedLyricsFrame.findPreferred(frames, "fux", "bux", SynchronizedTextType.Chord);
-
-        // Assert
-        assert.isOk(output);
-        assert.strictEqual(output, frames[1]);
-    }
-
-    @test
-    public findPreferred_nothingMatches() {
-        // Arrange
-        const frames = [
-            SynchronizedLyricsFrame.fromInfo("foo", "bar", SynchronizedTextType.Trivia), // nothing matches
-            SynchronizedLyricsFrame.fromInfo("foo", "bar", SynchronizedTextType.Trivia), // nothing matches
-        ];
-
-        // Act
-        const output = SynchronizedLyricsFrame.findPreferred(frames, "fux", "bux", SynchronizedTextType.Chord);
-
-        // Assert
-        assert.isOk(output);
-        assert.strictEqual(output, frames[0]);
-    }
-
-    @test
     public clone() {
         // Arrange
-        const frame = SynchronizedLyricsFrame.fromInfo("fux", "bux", SynchronizedTextType.Chord);
+        const lyric1 = new SynchronizedText(123, "bar");
+        const lyric2 = new SynchronizedText(234, "baz");
+        const frame = SynchronizedLyricsFrame.fromFields(
+            "foo",
+            [lyric1, lyric2],
+            "eng",
+            SynchronizedTextType.Chord,
+            StringType.UTF16BE,
+            TimestampFormat.AbsoluteMpegFrames
+        );
 
         // Act
         const output = <SynchronizedLyricsFrame> frame.clone();
 
         // Assert
-        assert.isOk(output);
-        assert.notStrictEqual(output, frame);
-        assert.strictEqual(output.frameClassType, FrameClassType.SynchronizedLyricsFrame);
-        assert.strictEqual(frame.frameId, FrameIdentifiers.SYLT);
-
-        assert.strictEqual(output.description, frame.description);
-        assert.strictEqual(output.format, frame.format);
-        assert.strictEqual(output.language, frame.language);
-        assert.strictEqual(output.textEncoding, frame.textEncoding);
-        assert.strictEqual(output.textType, frame.textType);
-
-        assert.isArray(output.text);
-        assert.deepStrictEqual(output.text, frame.text);
+        // @TODO: Verify that objects that are cloned do a deep clone
+        assertFrame(
+            output,
+            frame.description,
+            frame.format,
+            frame.language,
+            frame.text,
+            frame.textEncoding,
+            frame.textType
+        );
     }
 
     @test
-    public render() {
+    public filterFrames_falsyFrames() {
+        // Act/Assert
+        Testers.testTruthy((v: SynchronizedLyricsFrame[]) => { SynchronizedLyricsFrame.filterFrames(v); });
+    }
+
+    @test
+    public filterFrames_noFrames() {
         // Arrange
-        const header = new Id3v2FrameHeader(FrameIdentifiers.SYLT);
-        header.frameSize = 38;
-        const content1 = new SynchronizedText(123, "qux");
-        const content2 = new SynchronizedText(456, "zux");
-        const data = ByteVector.concatenate(
-            header.render(4),
-            StringType.UTF16BE,
-            ByteVector.fromString("fux", StringType.Latin1),
-            TimestampFormat.AbsoluteMilliseconds,
-            SynchronizedTextType.Trivia,
-            ByteVector.fromString("bux", StringType.UTF16BE),
-            ByteVector.getTextDelimiter(StringType.UTF16BE),
-            content1.render(StringType.UTF16BE),
-            content2.render(StringType.UTF16BE)
-        );
-        const frame = SynchronizedLyricsFrame.fromOffsetRawData(data, 0, header, 4);
+        const frames: Frame[] = [];
 
         // Act
-        const output = frame.render(4);
+        const output = SynchronizedLyricsFrame.filterFrames(frames);
 
         // Assert
-        Testers.bvEqual(output, data);
+        assert.isArray(output);
+        assert.isEmpty(output);
+    }
+
+    @test
+    public filterFrames_noMatch() {
+        // Arrange
+        const frame1 = UnknownFrame.fromFields(FrameIdentifiers.RVRB);
+        const frame2 = UnknownFrame.fromFields(FrameIdentifiers.RVRB);
+        const frames = [frame1, frame2];
+
+        // Act
+        const result = SynchronizedLyricsFrame.filterFrames(frames);
+
+        // Assert
+        assert.isArray(result);
+        assert.isEmpty(result);
+    }
+
+    @test
+    public filterFrames_singleMatch() {
+        // Arrange
+        const frame1 = UnknownFrame.fromFields(FrameIdentifiers.RVRB);
+        const frame2 = SynchronizedLyricsFrame.fromFields();
+        const frames = [frame1, frame2];
+
+        // Act
+        const result = SynchronizedLyricsFrame.filterFrames(frames);
+
+        // Assert
+        assert.isArray(result);
+        assert.deepEqual(result, [frame2]);
+    }
+
+    @test
+    public filterFrames_multipleMatches() {
+        // Arrange
+        const frame1 = UnknownFrame.fromFields(FrameIdentifiers.RVRB);
+        const frame2 = SynchronizedLyricsFrame.fromFields();
+        const frame3 = SynchronizedLyricsFrame.fromFields();
+
+        const frames = [frame1, frame2, frame3];
+
+        // Act
+        const result = SynchronizedLyricsFrame.filterFrames(frames);
+
+        // Assert
+        assert.isArray(result);
+        assert.deepEqual(result, [frame2, frame3]);
+    }
+
+    @test
+    public filterFrames_allMatches() {
+        // Arrange
+        const frame1 = SynchronizedLyricsFrame.fromFields();
+        const frame2 = SynchronizedLyricsFrame.fromFields();
+        const frames = [frame1, frame2];
+
+        // Act
+        const result = SynchronizedLyricsFrame.filterFrames(frames);
+
+        // Assert
+        assert.isArray(result);
+        assert.deepEqual(result, [frame1, frame2]);
+    }
+
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public render_noLyrics(version: Id3v2Version) {
+        // Arrange
+        const frame = SynchronizedLyricsFrame.fromFields(
+            "foo",
+            [],
+            "bar",
+            SynchronizedTextType.Chord,
+            StringType.Latin1,
+            TimestampFormat.AbsoluteMpegFrames
+        );
+
+        // Act
+        const output = frame.render(version);
+
+        // Assert
+        assert.isOk(output);
+
+        const fieldBytes = ByteVector.concatenate(
+            StringType.Latin1,                                // Encoding
+            ByteVector.fromString("bar", StringType.Latin1),  // Language
+            TimestampFormat.AbsoluteMpegFrames,               // Timestamp format
+            SynchronizedTextType.Chord,                       // Content type
+            ByteVector.fromString("foo", StringType.Latin1),  // Content descriptor
+            ByteVector.getTextDelimiter(StringType.Latin1),   // Delimiter
+        );
+        const header = new FrameHeader(FrameIdentifiers.SYLT, FrameFlags.None, fieldBytes.length);
+        const expected = ByteVector.concatenate(header.render(version), fieldBytes);
+        Testers.bvEqual(output, expected);
+    }
+
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public render_falsyLyrics(version: Id3v2Version) {
+        // Arrange
+        const frame = SynchronizedLyricsFrame.fromFields(
+            "foo",
+            [undefined, null],
+            "bar",
+            SynchronizedTextType.Chord,
+            StringType.Latin1,
+            TimestampFormat.AbsoluteMpegFrames
+        );
+
+        // Act
+        const output = frame.render(version);
+
+        // Assert
+        assert.isOk(output);
+
+        const fieldBytes = ByteVector.concatenate(
+            StringType.Latin1,                                // Encoding
+            ByteVector.fromString("bar", StringType.Latin1),  // Language
+            TimestampFormat.AbsoluteMpegFrames,               // Timestamp format
+            SynchronizedTextType.Chord,                       // Content type
+            ByteVector.fromString("foo", StringType.Latin1),  // Content descriptor
+            ByteVector.getTextDelimiter(StringType.Latin1),   // Delimiter
+        );
+        const header = new FrameHeader(FrameIdentifiers.SYLT, FrameFlags.None, fieldBytes.length);
+        const expected = ByteVector.concatenate(header.render(version), fieldBytes);
+        Testers.bvEqual(output, expected);
+    }
+
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public render_oneLyric(version: Id3v2Version) {
+        // Arrange
+        const lyric1 = new SynchronizedText(123, "fux");
+        const frame = SynchronizedLyricsFrame.fromFields(
+            "foo",
+            [lyric1],
+            "bar",
+            SynchronizedTextType.Chord,
+            StringType.Latin1,
+            TimestampFormat.AbsoluteMpegFrames
+        );
+
+        // Act
+        const output = frame.render(version);
+
+        // Assert
+        assert.isOk(output);
+
+        const fieldBytes = ByteVector.concatenate(
+            StringType.Latin1,                                // Encoding
+            ByteVector.fromString("bar", StringType.Latin1),  // Language
+            TimestampFormat.AbsoluteMpegFrames,               // Timestamp format
+            SynchronizedTextType.Chord,                       // Content type
+            ByteVector.fromString("foo", StringType.Latin1),  // Content descriptor
+            ByteVector.getTextDelimiter(StringType.Latin1),   // Delimiter
+            lyric1.render(StringType.Latin1)                  // Lyric 1
+        );
+        const header = new FrameHeader(FrameIdentifiers.SYLT, FrameFlags.None, fieldBytes.length);
+        const expected = ByteVector.concatenate(header.render(version), fieldBytes);
+        Testers.bvEqual(output, expected);
+    }
+
+    @params(Id3v2Version.V22, "v2")
+    @params(Id3v2Version.V23, "v3")
+    @params(Id3v2Version.V24, "v4")
+    public render_twoLyric(version: Id3v2Version) {
+        // Arrange
+        const lyric2 = new SynchronizedText(234, "bux");
+        const lyric1 = new SynchronizedText(123, "fux");
+        const frame = SynchronizedLyricsFrame.fromFields(
+            "foo",
+            [lyric2, lyric1], // Note - not in chronological order
+            "bar",
+            SynchronizedTextType.Chord,
+            StringType.Latin1,
+            TimestampFormat.AbsoluteMpegFrames
+        );
+
+        // Act
+        const output = frame.render(version);
+
+        // Assert
+        assert.isOk(output);
+
+        const fieldBytes = ByteVector.concatenate(
+            StringType.Latin1,                                // Encoding
+            ByteVector.fromString("bar", StringType.Latin1),  // Language
+            TimestampFormat.AbsoluteMpegFrames,               // Timestamp format
+            SynchronizedTextType.Chord,                       // Content type
+            ByteVector.fromString("foo", StringType.Latin1),  // Content descriptor
+            ByteVector.getTextDelimiter(StringType.Latin1),   // Delimiter
+            lyric1.render(StringType.Latin1),                 // Lyric 1
+            lyric2.render(StringType.Latin1)                  // Lyric 2
+        );
+        const header = new FrameHeader(FrameIdentifiers.SYLT, FrameFlags.None, fieldBytes.length);
+        const expected = ByteVector.concatenate(header.render(version), fieldBytes);
+        Testers.bvEqual(output, expected);
+    }
+
+    @params(StringType.Latin1, "single_byte")
+    @params(StringType.UTF16BE, "multi_byte")
+    public render_encodingTest(encoding: StringType) {
+        // Arrange
+        const lyric2 = new SynchronizedText(234, "bux");
+        const lyric1 = new SynchronizedText(123, "fux");
+        const frame = SynchronizedLyricsFrame.fromFields(
+            "foo",
+            [lyric2, lyric1], // Note - not in chronological order
+            "bar",
+            SynchronizedTextType.Chord,
+            encoding,
+            TimestampFormat.AbsoluteMpegFrames
+        );
+
+        // Act
+        const output = frame.render(Id3v2Version.V24);
+
+        // Assert
+        assert.isOk(output);
+
+        const fieldBytes = ByteVector.concatenate(
+            encoding,                                         // Encoding
+            ByteVector.fromString("bar", StringType.Latin1),  // Language
+            TimestampFormat.AbsoluteMpegFrames,               // Timestamp format
+            SynchronizedTextType.Chord,                       // Content type
+            ByteVector.fromString("foo", encoding),           // Content descriptor
+            ByteVector.getTextDelimiter(encoding),            // Delimiter
+            lyric1.render(encoding),                          // Lyric 1
+            lyric2.render(encoding)                           // Lyric 2
+        );
+        const header = new FrameHeader(FrameIdentifiers.SYLT, FrameFlags.None, fieldBytes.length);
+        const expected = ByteVector.concatenate(header.render(Id3v2Version.V24), fieldBytes);
+        Testers.bvEqual(output, expected);
     }
 }

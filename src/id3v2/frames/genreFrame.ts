@@ -1,10 +1,12 @@
+import Frame from "./frame";
+import FrameHeader from "./frameHeader";
 import Genres from "../../genres";
 import Id3v2Settings from "../id3v2Settings";
 import {ByteVector, StringType} from "../../byteVector";
-import {Frame, FrameClassType} from "./frame";
-import {Id3v2FrameHeader} from "./frameHeader";
+import {Id3v2Version} from "../enums";
+import {CorruptFileError} from "../../errors";
 import {FrameIdentifiers} from "../frameIdentifiers";
-import {Guards, StringUtils} from "../../utils";
+import {ArrayUtils, Guards, StringUtils} from "../../utils";
 
 /**
  * This class provides support for ID3v2 TCON content type frames.
@@ -16,123 +18,40 @@ export default class GenreFrame extends Frame {
     private static readonly REMIX_STRING = "Remix";
 
     private _encoding: StringType = Id3v2Settings.defaultEncoding;
-    private _textFields: string[] = [];
+    private _textFields: string[];
 
     // #region Constructors
 
-    private constructor(header: Id3v2FrameHeader) {
+    private constructor(header: FrameHeader) {
         super(header);
     }
 
     /**
-     * Constructs and initializes a new instance.
-     * @param encoding Optionally, the encoding to use for the new instance. If omitted, defaults
-     *     to {@link Id3v2Settings.defaultEncoding}
-     */
-    public static fromEncoding(
-        encoding: StringType = Id3v2Settings.defaultEncoding
-    ): GenreFrame {
-        const frame = new GenreFrame(new Id3v2FrameHeader(FrameIdentifiers.TCON));
-        frame._encoding = encoding;
-        return frame;
-    }
-
-    /**
-     * Constructs and initializes a new instance by reading its raw data in a specified ID3v2
-     * version. This method allows for offset reading from the data byte vector.
-     * @param data Raw representation of the new frame
-     * @param offset What offset in `data` the frame actually begins. Must be positive,
-     *     safe integer
-     * @param header Header of the frame found at `data` in the data
+     * Constructs and initializes a new instance by parsing the fields from the field bytes.
+     * @param header Header of the frame
+     * @param fieldBytes Bytes that contain the fields of the frame
      * @param version ID3v2 version the frame was originally encoded with
      */
-    public static fromOffsetRawData(
-        data: ByteVector,
-        offset: number,
-        header: Id3v2FrameHeader,
-        version: number
-    ): GenreFrame {
-        Guards.truthy(data, "data");
-        Guards.uint(offset, "offset");
+    public static fromFieldBytes(header: FrameHeader, fieldBytes: ByteVector, version: Id3v2Version): GenreFrame {
         Guards.truthy(header, "header");
-        Guards.byte(version, "version");
+        Guards.truthy(fieldBytes, "fieldBytes");
+
+        if (fieldBytes.length < 1) {
+            throw new CorruptFileError("Genre frame must contain at least 1 byte.");
+        }
+
+        // Text encoding          $xx
+        // Text                   <full text string according to encoding>
 
         const frame = new GenreFrame(header);
-        frame.setData(data, offset, false, version);
-        return frame;
-    }
 
-    // #endregion
-
-    // #region Properties
-
-    /** @inheritDoc */
-    public get frameClassType(): FrameClassType { return FrameClassType.GenreFrame; }
-
-    /**
-     * Gets the genres contained in the current instance.
-     * Note: Modifying the contents of the returned value will not modify the contents of the
-     * current instance. The value must be reassigned for the value to change.
-     */
-    public get text(): string[] { return this._textFields.slice(); }
-    /**
-     * Sets the genres contained in the current instance.
-     */
-    public set text(value: string[]) { this._textFields = value ? value.slice() : []; }
-
-    /**
-     * Gets the text encoding to use when rendering the current instance.
-     */
-    public get textEncoding(): StringType { return this._encoding; }
-    /**
-     * Sets the text encoding to use when rendering the current instance.
-     * This value will be overridden if {@link Id3v2Settings.forceDefaultEncoding} is `true`.
-     */
-    public set textEncoding(value: StringType) { this._encoding = value; }
-
-    // #endregion
-
-    // #region Public Methods
-
-    /**
-     * Gets a {@link GenreFrame} object from a specified list of genre frames.
-     * @param frames List of frames to search
-     * @returns Matching frame if it exists in `tag`, `undefined` if a matching frame was not found
-     */
-    public static findGenreFrame(frames: GenreFrame[]): GenreFrame {
-        Guards.truthy(frames, "frames");
-
-        return frames.find((f) => f.frameId === FrameIdentifiers.TCON);
-    }
-
-    /** @inheritDoc */
-    public clone(): Frame {
-        const frame = GenreFrame.fromEncoding(this._encoding);
-        frame._textFields = this._textFields.slice();
-        return frame;
-    }
-
-    /**
-     * Returns a text representation of the current instance by combining the genres with semicolons.
-     */
-    public toString(): string {
-        return this.text.join("; ");
-    }
-
-    // #endregion
-
-    // #region Protected Methods
-
-    /** @inheritDoc */
-    protected parseFields(data: ByteVector, version: number): void {
-        // Read the string data type (first byte of the field data)
-        this._encoding = data.get(0);
+        frame._encoding = fieldBytes.get(0);
 
         const fieldList = [];
-        if (version > 3) {
+        if (version === Id3v2Version.V24) {
             // TCON on ID3v2.4 is encoded as a separate field for each genre. Fields can either be
             // the old numeric ID3v1 genres (no parenthesis) or free text. RX/CR can also be used.
-            const genres = data.subarray(1).toStrings(this._encoding);
+            const genres = fieldBytes.subarray(1).toStrings(frame._encoding);
             const textGenres = genres
                 .map(g => {
                     // Trim trailing whitespace and null bytes
@@ -152,7 +71,7 @@ export default class GenreFrame extends Frame {
                 .filter(g => !!g);
             fieldList.push(...textGenres);
         } else {
-            let value = data.subarray(1).toString(this._encoding);
+            let value = fieldBytes.subarray(1).toString(frame._encoding);
 
             // Truncate values containing NULL bytes (ie, ignore everything after a null byte)
             const nullIndex = value.indexOf("\x00");
@@ -174,7 +93,7 @@ export default class GenreFrame extends Frame {
                 : [value];
             for (const term of terms) {
                 // Attempt to process it according to our best understanding of the spec
-                const numericGenres = this.parseTconAsStandardNumeric(term);
+                const numericGenres = GenreFrame.parseTconAsStandardNumeric(term);
                 if (numericGenres !== undefined) {
                     fieldList.push(... numericGenres);
                     continue;
@@ -194,18 +113,83 @@ export default class GenreFrame extends Frame {
             }
         }
 
-        this._textFields = fieldList;
+        frame._textFields = fieldList;
+
+        return frame;
+    }
+
+    /**
+     * Constructs and initializes a new instance.
+     * @param text Optional, the genres to store in the new instance. If omitted, defaults to an
+     *     empty array.
+     * @param encoding Optional, the encoding to use for the new instance. If omitted, defaults to
+     *     {@link Id3v2Settings.defaultEncoding}.
+     */
+    public static fromFields(text?: string[], encoding?: StringType): GenreFrame {
+        const frame = new GenreFrame(new FrameHeader(FrameIdentifiers.TCON));
+        frame._textFields = text ?? [];
+        frame._encoding = encoding ?? Id3v2Settings.defaultEncoding;
+
+        return frame;
+    }
+
+    // #endregion
+
+    // #region Properties
+
+    /**
+     * Gets the genres contained in the current instance.
+     */
+    public get text(): string[] { return this._textFields; }
+    /**
+     * Sets the genres contained in the current instance.
+     */
+    public set text(value: string[]) { this._textFields = value ?? []; }
+
+    /**
+     * Gets the text encoding to use when rendering the current instance.
+     */
+    public get textEncoding(): StringType { return this._encoding; }
+    /**
+     * Sets the text encoding to use when rendering the current instance.
+     * This value will be overridden if {@link Id3v2Settings.forceDefaultEncoding} is `true`.
+     */
+    public set textEncoding(value: StringType) { this._encoding = value; }
+
+    // #endregion
+
+    // #region Public Methods
+
+    public static filterFrames(frames: Frame[]): GenreFrame[] {
+        Guards.truthy(frames, "frames");
+        return ArrayUtils.ofType(frames, GenreFrame);
     }
 
     /** @inheritDoc */
-    protected renderFields(version: number): ByteVector {
+    public clone(): Frame {
+        return GenreFrame.fromFields(this._textFields.slice(), this._encoding);
+    }
+
+    /**
+     * Returns a text representation of the current instance by combining the genres with semicolons.
+     */
+    public toString(): string {
+        return this.text.join("; ");
+    }
+
+    // #endregion
+
+    // #region Protected Methods
+
+    /** @inheritDoc */
+    protected renderFields(version: Id3v2Version): ByteVector {
         const encoding = GenreFrame.correctEncoding(this.textEncoding, version);
         const v = ByteVector.empty();
         let text = this._textFields;
 
         v.addByte(encoding);
 
-        if (version > 3) {
+        if (version === Id3v2Version.V24) {
             // For ID3v2.4, we should encode any genres that can be numeric as numeric by
             // themselves. This then gets encoded the same as any other ID3v2.4 text frame (ie,
             // with delimiters in between values)
@@ -237,7 +221,7 @@ export default class GenreFrame extends Frame {
             }
         } else {
             // ID3v2.2 and ID3v2.3 TCON frames are going to be written with numeric genres first
-            // (if enabled) and multiple text-based genres separated by ;.
+            // (if enabled) and multiple text-based genres separated by `;`.
             // NOTE: This doesn't follow the actual conventions for ID3v2.2/3 but nobody does this
             //    correctly. This implementation will at least work with MinimServer
             //    https://forum.minimserver.com/showthread.php?tid=2575
@@ -278,7 +262,7 @@ export default class GenreFrame extends Frame {
 
     // #endregion
 
-    private parseTconAsStandardNumeric(field: string): string[]|undefined {
+    private static parseTconAsStandardNumeric(field: string): string[]|undefined {
         // Don't even bother setting up the state machine if we aren't starting with an opening
         // parenthesis.
         if (field[0] !== "(") {

@@ -1,8 +1,10 @@
+import Frame from "./frame";
+import FrameHeader from "./frameHeader";
 import {ByteVector} from "../../byteVector";
-import {Frame, FrameClassType} from "./frame";
-import {Id3v2FrameHeader} from "./frameHeader";
+import {CorruptFileError, NotSupportedError} from "../../errors";
 import {FrameIdentifiers} from "../frameIdentifiers";
-import {Guards} from "../../utils";
+import {ArrayUtils, Guards} from "../../utils";
+import {Id3v2Version} from "../enums";
 
 /**
  * This class extends {@link Frame} implementing support for ID3v2 play count (PCNT) frames.
@@ -10,7 +12,7 @@ import {Guards} from "../../utils";
 export default class PlayCountFrame extends Frame {
     private _playCount: bigint;
 
-    private constructor(header: Id3v2FrameHeader) {
+    private constructor(header: FrameHeader) {
         super(header);
         this._playCount = BigInt(0);
     }
@@ -18,43 +20,46 @@ export default class PlayCountFrame extends Frame {
     // #region Constructors
 
     /**
-     * Constructs and initializes a new instance with a count of zero
+     * Constructs and initialized a new instance by parsing values from the field data.
+     * @param header Header of the frame
+     * @param fieldBytes Bytes that contain the body of the frame
+     * @param _version ID3v2 version the frame was originally encoded with
      */
-    public static fromEmpty(): PlayCountFrame {
-        return new PlayCountFrame(new Id3v2FrameHeader(FrameIdentifiers.PCNT));
+    public static fromFieldBytes(header: FrameHeader, fieldBytes: ByteVector, _version: Id3v2Version): PlayCountFrame {
+        Guards.truthy(header, "header");
+        Guards.truthy(fieldBytes, "fieldBytes");
+
+        if (fieldBytes.length < 4) {
+            throw new CorruptFileError("Play count frame must contain at least 4 bytes.");
+        }
+        if (fieldBytes.length > 8) {
+            throw new NotSupportedError("node-taglib-sharp only supports up to 64-bits of play count values.");
+        }
+
+        // Counter        $xx xx xx xx (xx ...)
+
+        const frame = new PlayCountFrame(header);
+        frame._playCount = fieldBytes.toUlong();
+        return frame;
     }
 
     /**
-     * Constructs and initializes a new instance of frame by reading its raw data in a specified
-     * ID3v2 version starting at a specified offset.
-     * @param data Raw representation of the new frame.
-     * @param offset Offset into `data` where the frame actually begins. Must be a
-     *     positive, safe integer
-     * @param header Header of the frame found at `offset` in the data
-     * @param version ID3v2 version the frame was originally encoded with
+     * Constructs and initializes a new instance with a play count.
+     * @param playCount Optional, number of times the track has been played. If omitted, defaults
+     *     to `0`.
      */
-    public static fromOffsetRawData(
-        data: ByteVector,
-        offset: number,
-        header: Id3v2FrameHeader,
-        version: number
-    ): PlayCountFrame {
-        Guards.truthy(data, "data");
-        Guards.uint(offset, "offset");
-        Guards.truthy(header, "header");
-        Guards.byte(version, "version");
+    public static fromFields(playCount: bigint = BigInt(0)): PlayCountFrame {
+        Guards.ulong(playCount, "playCount");
 
-        const frame = new PlayCountFrame(header);
-        frame.setData(data, offset, false, version);
+        const frame = new PlayCountFrame(new FrameHeader(FrameIdentifiers.PCNT));
+        frame._playCount = playCount;
+
         return frame;
     }
 
     // #endregion
 
     // #region Public Properties
-
-    /** @inheritDoc */
-    public get frameClassType(): FrameClassType { return FrameClassType.PlayCountFrame; }
 
     /**
      * Gets the play count of the current instance.
@@ -71,16 +76,16 @@ export default class PlayCountFrame extends Frame {
 
     // #endregion
 
-    /** @inheritDoc */
-    public clone(): Frame {
-        const frame = new PlayCountFrame(new Id3v2FrameHeader(FrameIdentifiers.PCNT));
-        frame.playCount = this.playCount;
-        return frame;
+    public static filterFrames(frames: Frame[]): PlayCountFrame[] {
+        Guards.truthy(frames, "frames");
+        return ArrayUtils.ofType(frames, PlayCountFrame);
     }
 
     /** @inheritDoc */
-    protected parseFields(data: ByteVector): void {
-        this.playCount = data.toUlong();
+    public clone(): Frame {
+        const frame = new PlayCountFrame(new FrameHeader(FrameIdentifiers.PCNT));
+        frame.playCount = this.playCount;
+        return frame;
     }
 
     /** @inheritDoc */
